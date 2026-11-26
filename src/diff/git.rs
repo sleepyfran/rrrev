@@ -241,9 +241,97 @@ impl GitSource {
 
     /// Whether the working tree or index differ from HEAD, untracked files included.
     fn has_uncommitted_changes(&self) -> Result<bool> {
+        if let Some(dirty) = self.dirty_paths() {
+            return Ok(!dirty.is_empty());
+        }
         let mut opts = git2::StatusOptions::new();
         opts.include_untracked(true).include_ignored(false);
         Ok(!self.repo.statuses(Some(&mut opts))?.is_empty())
+    }
+
+    /// Runs git in the working folder, for what it does faster than libgit2
+    /// in a big repository: it has the file system monitor and the
+    /// untracked cache. Its output, or `None` when it can't run or fails.
+    fn git(&self, args: &[&str]) -> Option<Vec<u8>> {
+        let output = std::process::Command::new("git")
+            // Not even refreshing the index, which would wake the watcher.
+            .arg("--no-optional-locks")
+            .args(args)
+            .current_dir(self.workdir())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(output.stdout)
+    }
+
+    /// The paths `git status` lists: staged, changed in the working tree,
+    /// or untracked, a folder with nothing tracked in it as the folder.
+    fn dirty_paths(&self) -> Option<Vec<String>> {
+        let out = self.git(&["status", "--porcelain=v1", "-z", "--no-renames"])?;
+        Some(
+            out.split(|&b| b == 0)
+                .filter_map(|entry| entry.get(3..))
+                .filter(|path| !path.is_empty())
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .collect(),
+        )
+    }
+
+    /// Every path whose working tree text can differ from `old`'s: the ones
+    /// `old` and the index disagree on, and the ones `git status` lists.
+    /// `None` when git can't say.
+    fn changed_paths(&self, old: Option<&Tree<'_>>) -> Option<Vec<String>> {
+        // The empty tree, for a repository with no commits yet.
+        let old = old.map_or_else(|| EMPTY_TREE.to_string(), |t| t.id().to_string());
+        let staged = self.git(&[
+            "diff-index",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            &old,
+        ])?;
+        let mut paths: Vec<String> = staged
+            .split(|&b| b == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        paths.extend(self.dirty_paths()?);
+        paths.sort();
+        paths.dedup();
+        Some(paths)
+    }
+
+    /// `old` against the working tree, through the index, untracked files
+    /// included. Only the paths `changed_paths` names are looked at on
+    /// disk, rather than every file in the working tree.
+    fn workdir_diff(&self, old: Option<&Tree<'_>>) -> Result<git2::Diff<'_>> {
+        self.workdir_diff_among(old, self.changed_paths(old))
+    }
+
+    /// `workdir_diff` within `paths` (files, or folders and everything in
+    /// them), or looking at every file on disk for `None`.
+    fn workdir_diff_among(
+        &self,
+        old: Option<&Tree<'_>>,
+        paths: Option<Vec<String>>,
+    ) -> Result<git2::Diff<'_>> {
+        let mut opts = worktree_options();
+        if let Some(paths) = paths {
+            if paths.is_empty() {
+                // No pathspec means every path; nothing changed, so it's
+                // the empty diff.
+                return Ok(self.repo.diff_tree_to_tree(old, old, None)?);
+            }
+            opts.disable_pathspec_match(true);
+            for path in paths {
+                opts.pathspec(path);
+            }
+        }
+        Ok(self
+            .repo
+            .diff_tree_to_workdir_with_index(old, Some(&mut opts))?)
     }
 
     fn git_diff(&self) -> Result<git2::Diff<'_>> {
@@ -251,15 +339,11 @@ impl GitSource {
 
         let repo = &self.repo;
         let mut diff = match &self.spec {
-            DiffSpec::WorkTree => {
-                repo.diff_tree_to_workdir_with_index(self.head_tree().as_ref(), Some(&mut opts))?
-            }
+            DiffSpec::WorkTree => self.workdir_diff(self.head_tree().as_ref())?,
             DiffSpec::Staged => {
                 repo.diff_tree_to_index(self.head_tree().as_ref(), None, Some(&mut opts))?
             }
-            DiffSpec::RevToWorkTree(rev) => {
-                repo.diff_tree_to_workdir_with_index(Some(&self.tree(rev)?), Some(&mut opts))?
-            }
+            DiffSpec::RevToWorkTree(rev) => self.workdir_diff(Some(&self.tree(rev)?))?,
             DiffSpec::Range { from, to } => repo.diff_tree_to_tree(
                 Some(&self.tree(from)?),
                 Some(&self.tree(to)?),
@@ -277,8 +361,7 @@ impl GitSource {
                 repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), Some(&mut opts))?
             }
             DiffSpec::Branch { base } => {
-                let old = self.merge_base(base, "HEAD")?;
-                repo.diff_tree_to_workdir_with_index(Some(&old), Some(&mut opts))?
+                self.workdir_diff(Some(&self.merge_base(base, "HEAD")?))?
             }
             DiffSpec::Stack(_) => unreachable!("stacks are loaded layer by layer"),
         };
@@ -382,9 +465,7 @@ impl DiffSource for GitSource {
             {
                 rationale += " Includes uncommitted changes.";
                 let base = self.merge_base(&layer.base, &layer.branch)?;
-                let mut diff = self
-                    .repo
-                    .diff_tree_to_workdir_with_index(Some(&base), Some(&mut worktree_options()))?;
+                let mut diff = self.workdir_diff(Some(&base))?;
                 diff.find_similar(None)?;
                 diff
             } else {
@@ -408,6 +489,9 @@ impl DiffSource for GitSource {
             .join(format!("{}.json", self.state_key()))
     }
 }
+
+/// The id of git's empty tree.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// Options for diffs against the working tree: untracked files included, in full.
 fn worktree_options() -> DiffOptions {
@@ -639,6 +723,76 @@ mod tests {
             .position(|l| l.kind == LineKind::Removed)
             .unwrap();
         assert_eq!(diff.word_changes(0, 0, removed), vec![14..16]);
+    }
+
+    #[test]
+    fn looking_only_where_git_status_points_finds_every_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        for name in [
+            "kept.txt",
+            "edited.txt",
+            "staged.txt",
+            "deleted.txt",
+            "moved.txt",
+        ] {
+            fs::write(
+                dir.path().join(name),
+                format!("{name}\nsome lines\nto match\n"),
+            )
+            .unwrap();
+        }
+        commit_all(&repo, "init");
+        let base = repo.head().unwrap().peel_to_tree().unwrap();
+        fs::write(dir.path().join("committed.txt"), "after the base\n").unwrap();
+        commit_all(&repo, "second");
+        fs::write(dir.path().join("edited.txt"), "edited\n").unwrap();
+        fs::write(dir.path().join("staged.txt"), "staged\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("staged.txt")).unwrap();
+        index.write().unwrap();
+        fs::remove_file(dir.path().join("deleted.txt")).unwrap();
+        fs::rename(dir.path().join("moved.txt"), dir.path().join("renamed.txt")).unwrap();
+        fs::create_dir_all(dir.path().join("new/deeper")).unwrap();
+        fs::write(dir.path().join("new/deeper/file.txt"), "untracked\n").unwrap();
+
+        let source = GitSource::discover(dir.path(), DiffSpec::WorkTree).unwrap();
+        let paths = source.changed_paths(Some(&base)).expect("git runs");
+        let load = |paths| {
+            let mut diff = source.workdir_diff_among(Some(&base), paths).unwrap();
+            diff.find_similar(None).unwrap();
+            let (files, _) = read_files(&source.repo, &diff).unwrap();
+            Diff::new(files)
+        };
+        // An untracked folder is named as the folder, which takes in what's in it.
+        assert!(paths.contains(&"new/".to_string()), "{paths:?}");
+        let (narrow, full) = (load(Some(paths)), load(None));
+        // A move to an untracked path shows as its two halves either way.
+        let paths: Vec<_> = narrow.files.iter().map(|f| f.path()).collect();
+        assert_eq!(
+            paths,
+            [
+                "committed.txt",
+                "deleted.txt",
+                "edited.txt",
+                "moved.txt",
+                "new/deeper/file.txt",
+                "renamed.txt",
+                "staged.txt"
+            ]
+        );
+        assert_eq!(narrow.fingerprint(), full.fingerprint());
+
+        // Nothing changed at all: an empty diff, not every file.
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        commit_all(&repo, "init");
+        let source = GitSource::discover(dir.path(), DiffSpec::WorkTree).unwrap();
+        let head = repo.head().unwrap().peel_to_tree().unwrap();
+        assert_eq!(source.changed_paths(Some(&head)), Some(Vec::new()));
+        let diff = source.workdir_diff(Some(&head)).unwrap();
+        assert_eq!(diff.deltas().len(), 0);
     }
 
     #[test]
