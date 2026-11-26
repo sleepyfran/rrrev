@@ -38,7 +38,9 @@ pub struct Server {
     pub encoding: Encoding,
     /// Work it reports with `$/progress`, by token: title, message, percent.
     pub progress: HashMap<String, (String, Option<String>, Option<u64>)>,
-    outgoing: Sender<Value>,
+    /// The writer thread's queue; dropped on shutdown, which closes the
+    /// server's stdin once what's queued is written.
+    outgoing: Option<Sender<Value>>,
     child: Option<Child>,
     next_id: u64,
     /// Requests out, by id: their method.
@@ -66,7 +68,12 @@ impl Server {
         let stderr = std::fs::File::create(log)
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
-        let mut child = Command::new(command)
+        let mut command_line = Command::new(command);
+        // A group of its own, so stopping it stops whatever it started too,
+        // like the binary Mason's Node wrappers run.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command_line, 0);
+        let mut child = command_line
             .args(args)
             .current_dir(root)
             .env("PATH", path_with_mason())
@@ -137,7 +144,7 @@ impl Server {
             state: State::Starting,
             encoding: Encoding::Utf16,
             progress: HashMap::new(),
-            outgoing,
+            outgoing: Some(outgoing),
             child,
             next_id: 1,
             pending: HashMap::new(),
@@ -160,7 +167,7 @@ impl Server {
         if self.state == State::Starting && method != "initialize" {
             self.queued.push(message);
         } else {
-            let _ = self.outgoing.send(message);
+            self.send(message);
         }
         id
     }
@@ -179,7 +186,7 @@ impl Server {
         match self.state {
             State::Starting => self.queued.push(message),
             State::Ready => {
-                let _ = self.outgoing.send(message);
+                self.send(message);
             }
             State::Exited(_) => {}
         }
@@ -241,7 +248,7 @@ impl Server {
                     Err(method) => json!({"jsonrpc": "2.0", "id": id,
                         "error": {"code": -32601, "message": format!("rrrev doesn't handle {method}")}}),
                 };
-                let _ = self.outgoing.send(reply);
+                self.send(reply);
                 None
             }
             (Some("$/progress"), None) => {
@@ -274,11 +281,9 @@ impl Server {
                     self.encoding = Encoding::Utf8;
                 }
                 self.state = State::Ready;
-                let _ = self
-                    .outgoing
-                    .send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+                self.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
                 for message in std::mem::take(&mut self.queued) {
-                    let _ = self.outgoing.send(message);
+                    self.send(message);
                 }
             }
             Err(e) => self.closed(format!("it refused to start: {e}")),
@@ -352,21 +357,42 @@ impl Server {
         Some(text)
     }
 
-    /// Asks it to stop, and stops it if it doesn't within `grace`.
-    pub fn shutdown(&mut self, grace: Duration) {
+    /// Writes `message` to the server, unless it's been told to stop.
+    fn send(&self, message: Value) {
+        if let Some(outgoing) = &self.outgoing {
+            let _ = outgoing.send(message);
+        }
+    }
+
+    /// Asks it to stop and closes its stdin, without waiting: `finish_stop`
+    /// does, so several servers can be stopped at once.
+    pub fn stop(&mut self) {
         if self.state == State::Ready {
             self.request("shutdown", Value::Null);
-            let _ = self
-                .outgoing
-                .send(json!({"jsonrpc": "2.0", "method": "exit"}));
+            self.send(json!({"jsonrpc": "2.0", "method": "exit"}));
         }
+        self.outgoing = None;
+    }
+
+    /// Waits until `until` for a server asked to `stop` to exit, then kills
+    /// it and everything it started. One still starting is killed right
+    /// away: it can't take the request to stop.
+    pub fn finish_stop(&mut self, until: Instant) {
+        let starting = self.state == State::Starting;
         if let Some(mut child) = self.child.take() {
-            let until = Instant::now() + grace;
-            while Instant::now() < until {
+            while !starting && Instant::now() < until {
                 if let Ok(Some(_)) = child.try_wait() {
-                    return;
+                    break;
                 }
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(10));
+            }
+            // The whole group, even when the server itself exited: a
+            // wrapper that's gone can leave the real server behind.
+            #[cfg(unix)]
+            if let Ok(group) = libc::pid_t::try_from(child.id()) {
+                // SAFETY: killpg only sends a signal; a group that's gone
+                // already is an error that changes nothing.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
             }
             let _ = child.kill();
             let _ = child.wait();

@@ -1737,6 +1737,7 @@ dependencies = [
  "clap",
  "dark-light",
  "git2",
+ "libc",
  "libloading",
  "notify",
  "pulldown-cmark",

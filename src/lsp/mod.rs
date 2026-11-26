@@ -10,7 +10,7 @@ pub mod transport;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -236,10 +236,15 @@ impl Lsp {
         }
     }
 
-    /// Stops every server; each starts again with the next file opened.
+    /// Stops every server, all at once, giving each the same half second
+    /// to exit; each starts again with the next file opened.
     pub fn stop_all(&mut self) {
         for server in &mut self.servers {
-            server.shutdown(Duration::from_millis(500));
+            server.stop();
+        }
+        let until = Instant::now() + Duration::from_millis(500);
+        for server in &mut self.servers {
+            server.finish_stop(until);
         }
         self.by_root.clear();
         self.missing.clear();
@@ -633,6 +638,57 @@ mod tests {
         let zig = lsp.server_for("a.zig").unwrap();
         assert_eq!(lsp.server_for("b/c.zon"), Some(zig));
         assert_eq!(lsp.servers.len(), 1);
+    }
+
+    #[test]
+    fn stopping_a_server_stops_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        // A wrapper that starts the real server and waits on it, as Mason's
+        // Node wrappers do.
+        let script = format!("sleep 300 & echo $! > {}; wait", pid_file.display());
+        let registry = Registry::builtin()
+            .merge(&format!(
+                "[[language]]\nname = \"zig\"\nextensions = [\"zig\"]\nlsp = {{ command = \"/bin/sh\", args = [\"-c\", {script:?}] }}"
+            ))
+            .unwrap();
+        let mut lsp = Lsp::new(dir.path(), Box::leak(Box::new(registry)));
+        lsp.server_for("a.zig").unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .filter(|p| p.ends_with('\n'))
+            {
+                break pid.trim().to_string();
+            }
+            assert!(Instant::now() < until, "the server never started");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(alive());
+        let started = Instant::now();
+        lsp.stop_all();
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "still starting, so not waited on"
+        );
+        // Reaped by init, which may take a moment.
+        let until = Instant::now() + Duration::from_secs(2);
+        while alive() {
+            assert!(
+                Instant::now() < until,
+                "the real server outlived its wrapper"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
