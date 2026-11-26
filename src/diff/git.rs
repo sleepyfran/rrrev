@@ -101,7 +101,22 @@ impl GitSource {
     pub fn stack(path: impl AsRef<Path>) -> Result<Self> {
         let repo = Repository::discover(path).context("not inside a git repository")?;
         let workdir = repo.workdir().unwrap_or(repo.path()).to_path_buf();
-        let stack = Stack::detect(repo.commondir(), &workdir)
+        let branch = repo
+            .head()
+            .ok()
+            .filter(|h| h.is_branch())
+            .and_then(|h| h.shorthand().ok().map(str::to_string));
+        let contains = |base: &str, branch: &str| {
+            let tip = |name: &str| {
+                let branch = repo.find_branch(name, git2::BranchType::Local).ok()?;
+                branch.get().peel_to_commit().ok().map(|c| c.id())
+            };
+            let (base, branch) = (tip(base)?, tip(branch)?);
+            Some(base == branch || repo.graph_descendant_of(branch, base).ok()?)
+        };
+        let stack = branch
+            .and_then(|b| Stack::from_metadata(repo.commondir(), &b, contains))
+            .or_else(|| Stack::detect(repo.commondir(), &workdir))
             .context("the current branch is not part of a stack (see `gh stack view`)")?;
         Ok(Self {
             repo,
