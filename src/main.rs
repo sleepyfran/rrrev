@@ -177,43 +177,83 @@ fn main() -> Result<()> {
     // Load before entering the alternate screen so errors print normally.
     let state_file = source.state_file();
     let review = ReviewState::load(&state_file)?;
-    let diff = source.load()?;
 
     if let Some(format) = cli.export {
         let format = Format::parse(&format)
             .ok_or_else(|| anyhow!("unknown export format `{format}`, use md or json"))?;
-        let export = export::collect(&source.describe(), &diff, &review);
+        let export = export::collect(&source.describe(), &source.load()?, &review);
         print!("{}", export::render(&export, format)?);
         return Ok(());
     }
 
-    let mut app = App::new(source.describe(), diff, review);
-    app.grammars.status = Some(languages::manage::status);
-    let claude = Arc::new(ClaudeCli::from_env());
-    let organizer: Arc<dyn Organizer> = claude.clone();
-    let narrator: Arc<dyn Narrator> = claude.clone();
-    let assistant: Arc<dyn Assistant> = claude;
-    app.set_appearance(Appearance::detect());
-    app.set_theme(config::theme());
-    let highlighter = Highlighter::new(app.theme, app.appearance);
+    let appearance = Appearance::detect();
+    let theme = config::theme();
+    // Created first so it outlives the screen: the servers it starts are
+    // stopped once the terminal is back to normal.
     let mut lsp = lsp::Lsp::new(source.workdir(), languages::Registry::global());
-    start_servers(&mut lsp, &app);
     let mut terminal = ratatui::init();
-    let result = run(
-        &mut terminal,
-        &mut app,
-        &state_file,
-        &source,
-        Ai {
-            organizer,
-            narrator,
-            assistant,
-        },
-        highlighter,
-        &mut lsp,
-    );
+    let result = match load_on_screen(&mut terminal, &source, theme.palette(appearance)) {
+        Ok(Some((title, diff))) => {
+            let mut app = App::new(title, diff, review);
+            app.grammars.status = Some(languages::manage::status);
+            app.set_appearance(appearance);
+            app.set_theme(theme);
+            let claude = Arc::new(ClaudeCli::from_env());
+            let organizer: Arc<dyn Organizer> = claude.clone();
+            let narrator: Arc<dyn Narrator> = claude.clone();
+            let assistant: Arc<dyn Assistant> = claude;
+            let highlighter = Highlighter::new(app.theme, app.appearance);
+            start_servers(&mut lsp, &app);
+            run(
+                &mut terminal,
+                &mut app,
+                &state_file,
+                &source,
+                Ai {
+                    organizer,
+                    narrator,
+                    assistant,
+                },
+                highlighter,
+                &mut lsp,
+            )
+        }
+        Ok(None) => Ok(()),
+        Err(e) => Err(e),
+    };
     ratatui::restore();
     result
+}
+
+/// Loads the diff and its title on a thread of their own, with a spinner
+/// on screen meanwhile: in a big repository it takes seconds. `None` if
+/// the user quit before it was done.
+fn load_on_screen(
+    terminal: &mut DefaultTerminal,
+    source: &GitSource,
+    palette: theme::Palette,
+) -> Result<Option<(String, diff::Diff)>> {
+    let loader = source.reopen()?;
+    let loading = thread::spawn(move || -> Result<(String, diff::Diff)> {
+        let diff = loader.load()?;
+        Ok((loader.describe(), diff))
+    });
+    let started = Instant::now();
+    while !loading.is_finished() {
+        terminal.draw(|frame| ui::render_loading(frame, &palette, started))?;
+        // Nobody waits for the load on the way out: it only reads.
+        if event::poll(TICK)?
+            && let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+            && keymap::is_quit(key)
+        {
+            return Ok(None);
+        }
+    }
+    let loaded = loading
+        .join()
+        .map_err(|_| anyhow!("loading the changes crashed"))??;
+    Ok(Some(loaded))
 }
 
 /// How often the screen redraws without input, to move the spinner along and

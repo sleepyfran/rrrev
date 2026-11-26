@@ -195,6 +195,13 @@ pub fn walkthrough_action(key: KeyEvent) -> Option<WalkthroughAction> {
     })
 }
 
+/// Keys that quit while there's nothing else to do, as while loading.
+pub fn is_quit(key: KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    matches!(key.code, KeyCode::Char('c') if ctrl)
+        || matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
+}
+
 /// Keys for a yes / no question: `Some(true)` for yes.
 pub fn confirm_action(key: KeyEvent) -> Option<bool> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

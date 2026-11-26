@@ -129,6 +129,17 @@ pub fn render(
     anim.popup(frame.buffer_mut(), Popup::Confirm, confirm, Some(&under));
 }
 
+/// What shows while the diff loads, which in a big repository takes a
+/// while: a spinner in the middle of the screen.
+pub fn render_loading(frame: &mut Frame, p: &Palette, started: std::time::Instant) {
+    let area = frame.area();
+    frame.buffer_mut().set_style(area, p.base());
+    let text = format!("{} Loading the changes…", spinner(started));
+    let width = text.chars().count() as u16;
+    let line = Line::from(text).fg(p.muted);
+    frame.render_widget(Paragraph::new(line), centered(area, width, 1));
+}
+
 /// The sidebar, the diff (or the file open over it), the ask panel and the
 /// comment box.
 fn render_review(
