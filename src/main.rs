@@ -465,10 +465,11 @@ fn run(
                     app.message = Some(format!("error: {e:#}"));
                 } else {
                     match source.load() {
-                        Ok(diff) => {
+                        Ok(mut diff) => {
+                            let kept = diff.carry_over(&app.diff);
                             // The user just made these edits, so the title bar doesn't flag them.
                             app.reload(diff, read_source(&file));
-                            highlighter.forget_files();
+                            highlighter.keep_files(&kept, &app.diff, std::slice::from_ref(&path));
                             lsp.changed(&path);
                             start_servers(lsp, app);
                         }
@@ -834,11 +835,15 @@ fn follow_edits(
     // language servers.
     let mut any = false;
     let mut edited = Vec::new();
-    if let Some(diff) = waiting.take() {
+    // Per file of the diff, its index before, for what's kept of it.
+    let mut kept: Vec<Option<usize>> = (0..app.diff.files.len()).map(Some).collect();
+    if let Some(mut diff) = waiting.take() {
         let before = hunks_by_path(&app.diff);
         let after = hunks_by_path(&diff);
+        let carried = diff.carry_over(&app.diff);
         if app.reload_diff(diff) {
             any = true;
+            kept = carried;
             edited.extend(
                 after
                     .into_iter()
@@ -870,9 +875,10 @@ fn follow_edits(
     if !any {
         return;
     }
-    highlighter.forget_files();
     edited.sort();
     edited.dedup();
+    // Only what changed is highlighted and parsed again.
+    highlighter.keep_files(&kept, &app.diff, &edited);
     for path in &edited {
         lsp.changed(path);
     }

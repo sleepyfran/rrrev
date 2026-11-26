@@ -137,6 +137,50 @@ impl Diff {
     }
 
     /// The same diff, with the files' full text.
+    /// For a diff loaded again, which of its files are unchanged from
+    /// `old`'s: same paths, hunks and text on both sides. Takes over their
+    /// outlines and plumbing, parsed already, and returns, per file of this
+    /// diff, the index of the same file in `old`, for whatever else hangs
+    /// off files by index (the highlighter's caches) to keep too.
+    pub fn carry_over(&mut self, old: &Diff) -> Vec<Option<usize>> {
+        let mut by_print: HashMap<u64, usize> = HashMap::new();
+        for file in (0..old.files.len()).rev() {
+            by_print.insert(old.file_print(file), file);
+        }
+        let kept: Vec<Option<usize>> = (0..self.files.len())
+            .map(|file| by_print.get(&self.file_print(file)).copied())
+            .collect();
+        for (file, was) in kept.iter().enumerate() {
+            let Some(was) = *was else { continue };
+            if let (Some(to), Some(from)) = (self.outlines.get_mut(file), old.outlines.get(was)) {
+                to.clone_from(from);
+            }
+            if let (Some(to), Some(from)) = (self.plumbing.get_mut(file), old.plumbing.get(was)) {
+                to.clone_from(from);
+            }
+        }
+        kept
+    }
+
+    /// A hash of everything about one file: its paths, hunks and text.
+    fn file_print(&self, file: usize) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let f = &self.files[file];
+        (&f.old_path, &f.new_path, f.status, f.is_binary).hash(&mut h);
+        for hunk in &f.hunks {
+            (&hunk.header, hunk.old_start, hunk.new_start).hash(&mut h);
+            for l in &hunk.lines {
+                (l.kind, l.old_no, l.new_no, &l.content).hash(&mut h);
+            }
+        }
+        match self.sources.get(file) {
+            Some(sources) => (Some(&sources.old), Some(&sources.new)).hash(&mut h),
+            None => (None::<()>, None::<()>).hash(&mut h),
+        }
+        h.finish()
+    }
+
     pub fn with_sources(self, sources: Vec<Sources>) -> Self {
         let outlines = sources.iter().map(|_| Default::default()).collect();
         let plumbing = sources.iter().map(|_| Default::default()).collect();
@@ -708,6 +752,65 @@ mod tests {
         diff.forget_outlines("rust");
         assert_eq!(parsed(&diff), [false, true]);
         assert_eq!(diff.scopes_at(0, Side::New, 2)[0].label, "fn a()");
+    }
+
+    #[test]
+    fn a_diff_loaded_again_keeps_what_was_parsed_for_unchanged_files() {
+        let source = |body: &str| {
+            Some(Arc::new(vec![
+                "fn a() {".to_string(),
+                body.to_string(),
+                "}".into(),
+            ]))
+        };
+        let load = |edited: &str| {
+            let files = vec![
+                file(
+                    "new.rs",
+                    vec![hunk(1, vec![line(LineKind::Added, 1, "fn n() {}")])],
+                ),
+                file(
+                    "a.rs",
+                    vec![hunk(2, vec![line(LineKind::Added, 2, "    1")])],
+                ),
+                file(
+                    "b.rs",
+                    vec![hunk(2, vec![line(LineKind::Added, 2, edited)])],
+                ),
+            ];
+            let sources = vec![
+                Sources {
+                    old: None,
+                    new: source(""),
+                },
+                Sources {
+                    old: None,
+                    new: source("    1"),
+                },
+                Sources {
+                    old: None,
+                    new: source(edited),
+                },
+            ];
+            Diff::new(files).with_sources(sources)
+        };
+        let mut old = load("    2");
+        old.files.remove(0);
+        old.sources.remove(0);
+        old.outlines.remove(0);
+        old.plumbing.remove(0);
+        old.scopes_at(0, Side::New, 2);
+        old.scopes_at(1, Side::New, 2);
+
+        // A file came in ahead of them, and b.rs changed.
+        let mut new = load("    3");
+        assert_eq!(new.carry_over(&old), [None, Some(0), None]);
+        let parsed: Vec<_> = new
+            .outlines
+            .iter()
+            .map(|s| s[Side::New as usize].get().is_some())
+            .collect();
+        assert_eq!(parsed, [false, true, false]);
     }
 
     #[test]

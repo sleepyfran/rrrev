@@ -72,12 +72,42 @@ impl Highlighter {
         }
     }
 
-    /// Drops everything highlighted from the diff and its files, which
-    /// hangs on their text and positions, for when they're loaded again.
-    pub fn forget_files(&mut self) {
-        self.cache.clear();
-        self.sources.clear();
-        self.files.clear();
+    /// For the diff loaded again: keeps what was highlighted for the files
+    /// `kept` maps to their old index (as `Diff::carry_over` gives it), under
+    /// their new one, and drops the rest. Files shown whole in the file
+    /// view are kept unless `diff` changed them or they're in `edited`.
+    pub fn keep_files(&mut self, kept: &[Option<usize>], diff: &Diff, edited: &[String]) {
+        let new_index: HashMap<usize, Vec<usize>> = kept
+            .iter()
+            .enumerate()
+            .filter_map(|(new, old)| Some(((*old)?, new)))
+            .fold(HashMap::new(), |mut map, (old, new)| {
+                map.entry(old).or_insert_with(Vec::new).push(new);
+                map
+            });
+        let cache = std::mem::take(&mut self.cache);
+        for ((file, hunk), lines) in cache {
+            for &new in new_index.get(&file).into_iter().flatten() {
+                self.cache.insert((new, hunk), lines.clone());
+            }
+        }
+        let sources = std::mem::take(&mut self.sources);
+        for ((file, side), lines) in sources {
+            for &new in new_index.get(&file).into_iter().flatten() {
+                self.sources.insert((new, side), lines.clone());
+            }
+        }
+        let changed: Vec<&str> = (0..diff.files.len())
+            .filter(|&file| kept.get(file).copied().flatten().is_none())
+            .flat_map(|file| {
+                let f = &diff.files[file];
+                [f.old_path.as_deref(), f.new_path.as_deref()]
+            })
+            .flatten()
+            .chain(edited.iter().map(String::as_str))
+            .collect();
+        self.files
+            .retain(|(path, _), _| !changed.contains(&path.as_str()));
     }
 
     /// Drops what was highlighted in `language`, to highlight it again with
@@ -401,6 +431,29 @@ mod tests {
                 .line(&diff, 0, 0, 0)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn keeps_what_was_highlighted_for_files_kept_on_reload() {
+        let old = diff("a.rs", &[(LineKind::Added, "fn a() {}")]);
+        let mut highlighter = Highlighter::new(Theme::terminal(), Appearance::Dark);
+        highlighter.line(&old, 0, 0, 0);
+        highlighter.file_line("a.rs", false, &["fn a() {}".to_string()], 0);
+        highlighter.file_line("b.rs", false, &["fn b() {}".to_string()], 0);
+
+        // a.rs is now the second file; b.rs was edited on disk.
+        let mut new = diff("new.rs", &[(LineKind::Added, "x")]);
+        new.files.extend(old.files.clone());
+        highlighter.keep_files(&[None, Some(0)], &new, &["b.rs".to_string()]);
+        assert_eq!(highlighter.cache.keys().collect::<Vec<_>>(), [&(1, 0)]);
+        assert_eq!(
+            highlighter.files.keys().collect::<Vec<_>>(),
+            [&("a.rs".to_string(), false)]
+        );
+
+        // Nothing kept: nothing left of the diff.
+        highlighter.keep_files(&[None, None], &new, &[]);
+        assert!(highlighter.cache.is_empty() && highlighter.files.is_empty());
     }
 
     #[test]
