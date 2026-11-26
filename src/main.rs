@@ -197,7 +197,7 @@ fn main() -> Result<()> {
     app.set_theme(config::theme());
     let highlighter = Highlighter::new(app.theme, app.appearance);
     let mut lsp = lsp::Lsp::new(source.workdir(), languages::Registry::global());
-    open_in_servers(&mut lsp, &app);
+    start_servers(&mut lsp, &app);
     let mut terminal = ratatui::init();
     let result = run(
         &mut terminal,
@@ -430,7 +430,7 @@ fn run(
                             app.reload(diff, read_source(&file));
                             highlighter.forget_files();
                             lsp.changed(&path);
-                            open_in_servers(lsp, app);
+                            start_servers(lsp, app);
                         }
                         Err(e) => app.message = Some(format!("error: could not reload: {e:#}")),
                     }
@@ -525,7 +525,7 @@ fn run(
                 if restart {
                     asked = None;
                     lsp.stop_all();
-                    open_in_servers(lsp, app);
+                    start_servers(lsp, app);
                 }
                 app.message = Some(lsp.describe());
             }
@@ -686,12 +686,15 @@ fn targets(lsp: &mut lsp::Lsp, server: usize, result: &serde_json::Value) -> Vec
         .collect()
 }
 
-/// Tells the language servers about every file in the diff that's still
-/// there, starting the servers they need.
-fn open_in_servers(lsp: &mut lsp::Lsp, app: &App) {
+/// Starts the language servers the diff's files need, so they're warm by
+/// the first `gd`. Files are only sent once something is asked about them:
+/// sending them all would have the servers check every one, which in a big
+/// diff keeps them busy long after the review opens.
+fn start_servers(lsp: &mut lsp::Lsp, app: &App) {
+    let mut seen = std::collections::HashSet::new();
     for file in &app.diff.files {
-        if file.new_path.is_some() {
-            lsp.open(file.path());
+        if file.new_path.is_some() && seen.insert(file.path()) {
+            lsp.server_for(file.path());
         }
     }
 }
@@ -833,7 +836,7 @@ fn follow_edits(
     for path in &edited {
         lsp.changed(path);
     }
-    open_in_servers(lsp, app);
+    start_servers(lsp, app);
     app.updated = Some(Instant::now());
 }
 

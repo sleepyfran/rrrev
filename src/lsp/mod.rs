@@ -42,6 +42,9 @@ pub struct Lsp {
     by_root: HashMap<(String, PathBuf), usize>,
     /// Languages whose server couldn't start, and why.
     missing: HashMap<String, String>,
+    /// By command and folder, the project root of the files in it, as
+    /// looking it up reads every folder above.
+    roots: HashMap<(String, PathBuf), PathBuf>,
     events: Sender<Event>,
     incoming: Receiver<Event>,
 }
@@ -55,6 +58,7 @@ impl Lsp {
             servers: Vec::new(),
             by_root: HashMap::new(),
             missing: HashMap::new(),
+            roots: HashMap::new(),
             events,
             incoming,
         }
@@ -87,7 +91,15 @@ impl Lsp {
     pub fn server_for(&mut self, path: &str) -> Option<usize> {
         let language = self.registry.for_path(path)?;
         let lsp = language.server()?;
-        let root = project_root(&self.workdir, path, &lsp.roots, lsp.outermost);
+        let folder = Path::new(path)
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        let root = self
+            .roots
+            .entry((lsp.command.clone(), folder))
+            .or_insert_with(|| project_root(&self.workdir, path, &lsp.roots, lsp.outermost))
+            .clone();
         let key = (lsp.command.clone(), root.clone());
         if let Some(&index) = self.by_root.get(&key)
             && !matches!(self.servers[index].state, State::Exited(_))
@@ -231,6 +243,7 @@ impl Lsp {
         }
         self.by_root.clear();
         self.missing.clear();
+        self.roots.clear();
     }
 }
 
@@ -246,18 +259,20 @@ impl Drop for Lsp {
 pub fn project_root(workdir: &Path, path: &str, roots: &[String], outermost: bool) -> PathBuf {
     let mut found = None;
     let mut dir = workdir.join(path);
+    let (globs, names): (Vec<&String>, Vec<&String>) = roots.iter().partition(|r| r.contains('*'));
     while dir.pop() && dir.starts_with(workdir) {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let names: Vec<String> = entries
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        if roots
-            .iter()
-            .any(|root| names.iter().any(|name| glob(root, name)))
-        {
+        // Plain names are a lookup each; only globs need the whole folder.
+        let named = names.iter().any(|name| dir.join(name).exists());
+        let globbed = !named
+            && !globs.is_empty()
+            && std::fs::read_dir(&dir).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    globs.iter().any(|g| glob(g, &name))
+                })
+            });
+        if named || globbed {
             found = Some(dir.clone());
             if !outermost {
                 break;
