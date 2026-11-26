@@ -1,4 +1,5 @@
-//! A small LSP client: one server per language and project, started the
+//! A small LSP client: one server per command and project, shared by the
+//! languages that name it (TypeScript and TSX, C and C++), started the
 //! first time a file of theirs is opened, from Mason's bin folder only.
 //! Servers run as child processes with a reader and a writer thread each;
 //! the main loop calls [`Lsp::poll`] to take in what they sent.
@@ -37,7 +38,7 @@ pub struct Lsp {
     workdir: PathBuf,
     registry: &'static Registry,
     servers: Vec<Server>,
-    /// By language and project root, the server for it.
+    /// By command and project root, the server for it.
     by_root: HashMap<(String, PathBuf), usize>,
     /// Languages whose server couldn't start, and why.
     missing: HashMap<String, String>,
@@ -86,8 +87,8 @@ impl Lsp {
     pub fn server_for(&mut self, path: &str) -> Option<usize> {
         let language = self.registry.for_path(path)?;
         let lsp = language.server()?;
-        let root = project_root(&self.workdir, path, &lsp.roots);
-        let key = (language.name.clone(), root.clone());
+        let root = project_root(&self.workdir, path, &lsp.roots, lsp.outermost);
+        let key = (lsp.command.clone(), root.clone());
         if let Some(&index) = self.by_root.get(&key)
             && !matches!(self.servers[index].state, State::Exited(_))
         {
@@ -131,14 +132,14 @@ impl Lsp {
     #[cfg(test)]
     fn add(
         &mut self,
-        lang: &str,
+        command: &str,
         root: &Path,
         make: impl FnOnce(usize, Sender<Event>) -> Server,
     ) -> usize {
         let id = self.servers.len();
         self.servers.push(make(id, self.events.clone()));
         self.by_root
-            .insert((lang.to_string(), root.to_path_buf()), id);
+            .insert((command.to_string(), root.to_path_buf()), id);
         id
     }
 
@@ -239,10 +240,11 @@ impl Drop for Lsp {
     }
 }
 
-/// The folder a file's project starts at: the nearest one above it, up to
-/// the working folder, holding one of `roots` (`Cargo.toml`, `*.csproj`), or
-/// the working folder itself.
-pub fn project_root(workdir: &Path, path: &str, roots: &[String]) -> PathBuf {
+/// The folder a file's project starts at: the nearest one above it (or the
+/// outermost, with `outermost`), up to the working folder, holding one of
+/// `roots` (`Cargo.toml`, `*.csproj`), or the working folder itself.
+pub fn project_root(workdir: &Path, path: &str, roots: &[String], outermost: bool) -> PathBuf {
+    let mut found = None;
     let mut dir = workdir.join(path);
     while dir.pop() && dir.starts_with(workdir) {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -256,10 +258,13 @@ pub fn project_root(workdir: &Path, path: &str, roots: &[String]) -> PathBuf {
             .iter()
             .any(|root| names.iter().any(|name| glob(root, name)))
         {
-            return dir;
+            found = Some(dir.clone());
+            if !outermost {
+                break;
+            }
         }
     }
-    workdir.to_path_buf()
+    found.unwrap_or_else(|| workdir.to_path_buf())
 }
 
 /// `*` in `pattern` matches any run of characters.
@@ -601,6 +606,21 @@ mod tests {
     }
 
     #[test]
+    fn languages_naming_the_same_server_share_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::builtin()
+            .merge(concat!(
+                "[[language]]\nname = \"zig\"\nextensions = [\"zig\"]\nlsp = { command = \"/bin/sleep\", args = [\"30\"] }\n",
+                "[[language]]\nname = \"zon\"\nextensions = [\"zon\"]\nlsp = { command = \"/bin/sleep\", args = [\"30\"] }\n",
+            ))
+            .unwrap();
+        let mut lsp = Lsp::new(dir.path(), Box::leak(Box::new(registry)));
+        let zig = lsp.server_for("a.zig").unwrap();
+        assert_eq!(lsp.server_for("b/c.zon"), Some(zig));
+        assert_eq!(lsp.servers.len(), 1);
+    }
+
+    #[test]
     fn finds_project_roots() {
         let dir = tempfile::tempdir().unwrap();
         let crate_dir = dir.path().join("crates/a");
@@ -609,11 +629,19 @@ mod tests {
         std::fs::write(dir.path().join("App.csproj"), "").unwrap();
         let roots = |path, roots: &[&str]| {
             let roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
-            project_root(dir.path(), path, &roots)
+            project_root(dir.path(), path, &roots, false)
         };
         assert_eq!(roots("crates/a/src/lib.rs", &["Cargo.toml"]), crate_dir);
         assert_eq!(roots("x/y.cs", &["*.csproj"]), dir.path());
         assert_eq!(roots("crates/a/src/lib.rs", &["go.mod"]), dir.path());
+        std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+        let outermost = project_root(
+            dir.path(),
+            "crates/a/src/lib.rs",
+            &["Cargo.toml".to_string()],
+            true,
+        );
+        assert_eq!(outermost, dir.path(), "the workspace, not the crate");
         assert!(
             glob("*.csproj", "App.csproj") && !glob("*.csproj", "App.cs") && glob("a*b*c", "aXbYc")
         );

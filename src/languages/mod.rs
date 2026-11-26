@@ -42,6 +42,11 @@ pub struct Lsp {
     /// Files that mark a project's root, e.g. `Cargo.toml`; globs allowed.
     #[serde(default)]
     pub roots: Vec<String>,
+    /// Starts at the outermost folder holding a root rather than the
+    /// nearest, for servers that take a whole monorepo at once (and would
+    /// load all of it again for every package otherwise).
+    #[serde(default)]
+    pub outermost: bool,
 }
 
 /// One server or several, in order of preference.

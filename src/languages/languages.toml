@@ -6,7 +6,9 @@
 #
 # `grammar.rev` pins a commit; `grammar.path` is the grammar's folder inside
 # the repository when it holds several. LSP servers are looked up in
-# Mason's bin folder by `lsp.command`.
+# Mason's bin folder by `lsp.command`. One server runs per command and
+# project root, shared by every language that names it; `lsp.outermost`
+# takes the outermost folder holding a root instead of the nearest.
 
 [[language]]
 name = "rust"
@@ -28,8 +30,8 @@ name = "javascript"
 extensions = ["js", "mjs", "cjs", "jsx"]
 grammar = { git = "https://github.com/tree-sitter/tree-sitter-javascript", rev = "44c892e0be055ac465d5eeddae6d3e194424e7de" }
 lsp = [
-    { command = "tsgo", args = ["--lsp", "--stdio"], roots = ["package.json", "jsconfig.json"] },
-    { command = "typescript-language-server", args = ["--stdio"], roots = ["package.json", "jsconfig.json"] },
+    { command = "tsgo", args = ["--lsp", "--stdio"], roots = ["package.json", "jsconfig.json"], outermost = true },
+    { command = "typescript-language-server", args = ["--stdio"], roots = ["package.json", "jsconfig.json"], outermost = true },
 ]
 
 [[language]]
@@ -37,8 +39,8 @@ name = "typescript"
 extensions = ["ts", "mts", "cts"]
 grammar = { git = "https://github.com/tree-sitter/tree-sitter-typescript", rev = "f975a621f4e7f532fe322e13c4f79495e0a7b2e7", path = "typescript" }
 lsp = [
-    { command = "tsgo", args = ["--lsp", "--stdio"], roots = ["package.json", "tsconfig.json"] },
-    { command = "typescript-language-server", args = ["--stdio"], roots = ["package.json", "tsconfig.json"] },
+    { command = "tsgo", args = ["--lsp", "--stdio"], roots = ["package.json", "tsconfig.json"], outermost = true },
+    { command = "typescript-language-server", args = ["--stdio"], roots = ["package.json", "tsconfig.json"], outermost = true },
 ]
 
 [[language]]
@@ -46,8 +48,8 @@ name = "tsx"
 extensions = ["tsx"]
 grammar = { git = "https://github.com/tree-sitter/tree-sitter-typescript", rev = "f975a621f4e7f532fe322e13c4f79495e0a7b2e7", path = "tsx" }
 lsp = [
-    { command = "tsgo", args = ["--lsp", "--stdio"], roots = ["package.json", "tsconfig.json"] },
-    { command = "typescript-language-server", args = ["--stdio"], roots = ["package.json", "tsconfig.json"] },
+    { command = "tsgo", args = ["--lsp", "--stdio"], roots = ["package.json", "tsconfig.json"], outermost = true },
+    { command = "typescript-language-server", args = ["--stdio"], roots = ["package.json", "tsconfig.json"], outermost = true },
 ]
 
 [[language]]
