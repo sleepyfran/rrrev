@@ -8,7 +8,7 @@ With the current state of development we spend almost all of our time reviewing 
 
 ## Features!
 
-- Review any set of changes, from uncommitted work to staged changes, the last N commits, a single commit, commit..ranges, everything since a commit, or a branch against the branch it split off. Oh, and did I mention you can also review each layer of a stack at a time quickly?
+- Review any set of changes, from uncommitted work to staged changes, the last N commits, a single commit, commit..ranges, everything since a commit, or a branch against the branch it split off. Oh, and did I mention you can also review each layer of a stack at a time quickly? Either a `gh stack` one or a jj one, with one change per layer.
 - Treesitter highlighting, word-level tints for what changed, `-` to hide deletions (to focus on the current state of the file) and auto line wrapping when your terminal panel is not wide enough.
 - Get context beyond the hunk via the built-in LSP (if you need to navigate to the definition, get references, etc.) or simply expand the whole function with `ze`. `[e` and `]e` to read 20 more lines or press `Return` to get the full file. You can also use `gh` on any symbol to get its documentation and types.
 - I heard you like AI, so I put AI on your AI code: use `:organize` to get your agent (Claude only for now, potentially configurable in the future) to build a review plan with notes shown inline or press `a` to ask about the line, selection or hunk under the cursor. You an also use `:walkthrough` to get a slide presentation from your agent, running you through the changes as if it was a PowerPoint.
@@ -43,6 +43,7 @@ The binary ends up at `target/release/rrrev`. Run `cargo test` to run the tests.
 - **Language servers (`gd`, `gr`, `gh`):** rrrev looks for servers in Neovim's Mason folder (`~/.local/share/nvim/mason/bin`).
 - **AI features (`:organize`, `a`):** these need the `claude` CLI on your `PATH`. Set `RRREV_CLAUDE` to point at a different binary.
 - **Stack review:** `rrrev stack` needs `gh stack`.
+- **jj stacks:** `rrrev jj` reviews the changes on top of trunk around the working copy, or the ones a revset names (`rrrev jj 'trunk()..@'`). It needs `jj` and a workspace colocated with git because the commits are read from there.
 
 ## AI usage on this repo
 

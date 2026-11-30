@@ -111,6 +111,13 @@ enum Mode {
     /// Review the current branch's stack (`gh stack`) one layer per group,
     /// each layer against the one below, plus what isn't committed yet.
     Stack,
+    /// Review a jj stack one change per group, each against its parent: by
+    /// default the stack around the working copy, from the first change on
+    /// top of trunk up. Needs a workspace colocated with git.
+    Jj {
+        /// Which changes to review instead, as a jj revset.
+        revset: Option<String>,
+    },
     /// Turn languages' highlighting and outlines on or off, and list them.
     Lang {
         #[command(subcommand)]
@@ -171,6 +178,7 @@ fn main() -> Result<()> {
         Some(Mode::Since { commit }) => GitSource::discover(".", DiffSpec::RevToWorkTree(commit))?,
         Some(Mode::Branch { base }) => GitSource::branch(".", base)?,
         Some(Mode::Stack) => GitSource::stack(".")?,
+        Some(Mode::Jj { revset }) => GitSource::jj(".", revset)?,
         Some(Mode::Lang { command }) => return lang(command),
         None => GitSource::discover(".", DiffSpec::from_args(cli.spec.as_deref(), cli.staged))?,
     };

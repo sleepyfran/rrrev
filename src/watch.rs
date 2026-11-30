@@ -148,6 +148,8 @@ fn settle(events: &Events) {
 struct Roots {
     workdir: PathBuf,
     git_dirs: Vec<PathBuf>,
+    /// Where jj records operations, for a jj source; anything there matters.
+    jj_dirs: Vec<PathBuf>,
 }
 
 impl Roots {
@@ -157,6 +159,7 @@ impl Roots {
         Self {
             workdir: real(source.workdir()),
             git_dirs: source.git_dirs().iter().map(|d| real(d)).collect(),
+            jj_dirs: source.jj_dirs().iter().map(|d| real(d)).collect(),
         }
     }
 }
@@ -181,6 +184,10 @@ fn matters(event: &notify::Result<Event>, roots: &Roots, ignored: impl Fn(&Path)
         return true;
     }
     event.paths.iter().any(|path| {
+        // Inside `.jj`, which git ignores, so before the working folder.
+        if roots.jj_dirs.iter().any(|dir| path.starts_with(dir)) {
+            return true;
+        }
         if let Some(inside) = roots
             .git_dirs
             .iter()
@@ -330,6 +337,7 @@ mod tests {
         Roots {
             workdir: "/repo".into(),
             git_dirs: vec!["/repo/.git".into()],
+            jj_dirs: vec!["/repo/.jj/repo/op_heads".into()],
         }
     }
 
@@ -371,6 +379,21 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_jj_operation_matters_though_git_ignores_jj() {
+        let ignored = |p: &Path| p.starts_with(".jj");
+        assert!(matters(
+            &edit("/repo/.jj/repo/op_heads/heads/abc"),
+            &roots(),
+            ignored
+        ));
+        assert!(!matters(
+            &edit("/repo/.jj/repo/store/extra/abc"),
+            &roots(),
+            ignored
+        ));
     }
 
     #[test]

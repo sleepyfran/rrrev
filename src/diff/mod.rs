@@ -1,6 +1,7 @@
 //! Source-agnostic diff model, plus the trait every diff source implements.
 
 pub mod git;
+pub mod jj;
 pub mod plumbing;
 pub mod scope;
 pub mod stack;
@@ -14,8 +15,8 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-/// Anything that can produce a diff to review. Only git exists today; jj or a
-/// piped-in patch would be further implementations.
+/// Anything that can produce a diff to review. Only git exists today (jj is
+/// read through git); a piped-in patch would be a further implementation.
 pub trait DiffSource {
     /// Short label for the title bar, e.g. `main..feature`.
     fn describe(&self) -> String;

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use git2::{Commit, Delta, DiffOptions, Patch, Repository, Tree};
 
+use super::jj;
 use super::stack::Stack;
 use super::{Diff, DiffLine, DiffSource, FileDiff, FileStatus, Hunk, LineKind, Sources};
 
@@ -28,6 +29,10 @@ pub enum DiffSpec {
     Branch { base: String },
     /// Each layer of a stack against the one below, in order.
     Stack(Stack),
+    /// Each jj change `revset` names against its parent, bottom first.
+    /// `root` is the bottom change's id, which names the saved state: it
+    /// stays put as the stack gets rewritten.
+    Jj { revset: String, root: String },
 }
 
 impl DiffSpec {
@@ -124,14 +129,54 @@ impl GitSource {
         })
     }
 
+    /// The jj stack around the working copy (or the changes `revset`
+    /// names), one change per layer against its parent. jj's commits are
+    /// read from git, so the workspace has to be colocated with it.
+    pub fn jj(path: impl AsRef<Path>, revset: Option<String>) -> Result<Self> {
+        let root = jj::workspace_root(path.as_ref()).context("not inside a jj workspace")?;
+        let same = |a: &Path| fs_canonical(a) == fs_canonical(&root);
+        let repo = Repository::discover(&root)
+            .ok()
+            .filter(|r| r.workdir().is_some_and(same))
+            .with_context(|| {
+                format!(
+                    "`{}` isn't colocated with git, where rrrev reads jj's commits from: \
+                     run `jj git colocation enable` there",
+                    root.display()
+                )
+            })?;
+        let revset = revset.unwrap_or_else(|| jj::DEFAULT_REVSET.to_string());
+        let changes = jj::changes(&root, &revset)?;
+        let first = changes
+            .first()
+            .with_context(|| format!("no changes to review in `{revset}`"))?;
+        let root = first.change_id.chars().take(12).collect();
+        Self::open(repo, DiffSpec::Jj { revset, root })
+    }
+
+    /// A source on `repo`. For jj, the trees made up for conflicted commits
+    /// are written to memory rather than to the repository.
+    fn open(repo: Repository, spec: DiffSpec) -> Result<Self> {
+        if matches!(spec, DiffSpec::Jj { .. }) {
+            repo.odb()?.add_new_mempack_backend(1000)?;
+        }
+        Ok(Self { repo, spec })
+    }
+
     /// The same source on a repository handle of its own, for another
     /// thread to load from.
     pub fn reopen(&self) -> Result<Self> {
         let repo = Repository::discover(self.workdir()).context("not inside a git repository")?;
-        Ok(Self {
-            repo,
-            spec: self.spec.clone(),
-        })
+        Self::open(repo, self.spec.clone())
+    }
+
+    /// Where jj records its operations, for a jj source: any change there
+    /// can rewrite the stack, even with no file or git ref touched.
+    pub fn jj_dirs(&self) -> Vec<PathBuf> {
+        match self.spec {
+            DiffSpec::Jj { .. } => vec![self.workdir().join(".jj/repo/op_heads")],
+            _ => Vec::new(),
+        }
     }
 
     /// The folders git keeps its own files in: this checkout's (where
@@ -363,7 +408,9 @@ impl GitSource {
             DiffSpec::Branch { base } => {
                 self.workdir_diff(Some(&self.merge_base(base, "HEAD")?))?
             }
-            DiffSpec::Stack(_) => unreachable!("stacks are loaded layer by layer"),
+            DiffSpec::Stack(_) | DiffSpec::Jj { .. } => {
+                unreachable!("stacks are loaded layer by layer")
+            }
         };
         diff.find_similar(None)?;
         Ok(diff)
@@ -388,6 +435,7 @@ impl GitSource {
                 )
             }
             DiffSpec::Stack(stack) => format!("stack-{}-{}", stack.trunk, stack.top()),
+            DiffSpec::Jj { root, .. } => format!("jj-{root}"),
         };
         key.chars()
             .map(|c| {
@@ -439,10 +487,30 @@ impl DiffSource for GitSource {
                         .join(" ← ")
                 )
             }
+            DiffSpec::Jj { revset, .. } => match jj::changes(self.workdir(), revset) {
+                Ok(changes) if !changes.is_empty() => {
+                    // Not the empty working copy jj keeps on top.
+                    let layers = changes
+                        .iter()
+                        .filter(|c| !(c.working_copy && c.description.is_empty()))
+                        .map(|c| c.short.as_str());
+                    format!(
+                        "jj stack {}",
+                        std::iter::once(changes[0].base.as_str())
+                            .chain(layers)
+                            .collect::<Vec<_>>()
+                            .join(" ← ")
+                    )
+                }
+                _ => format!("jj {revset}"),
+            },
         }
     }
 
     fn load(&self) -> Result<Diff> {
+        if let DiffSpec::Jj { revset, .. } = &self.spec {
+            return self.load_jj(revset);
+        }
         let DiffSpec::Stack(stack) = &self.spec else {
             let (files, sources) = read_files(&self.repo, &self.git_diff()?)?;
             return Ok(Diff::new(files).with_sources(sources));
@@ -488,6 +556,163 @@ impl DiffSource for GitSource {
             .join("rrrev")
             .join(format!("{}.json", self.state_key()))
     }
+}
+
+impl GitSource {
+    /// Each change `revset` names against its first parent. The working
+    /// copy's change is read from disk, as jj hasn't necessarily seen the
+    /// latest edits; the others are commits.
+    fn load_jj(&self, revset: &str) -> Result<Diff> {
+        let changes = jj::changes(self.workdir(), revset)?;
+        let mut layers = Vec::new();
+        let mut all_sources = Vec::new();
+        for change in &changes {
+            let old = match change.parents.first() {
+                Some(parent) if parent != jj::ROOT_PARENT => Some(self.jj_tree(parent)?),
+                _ => None,
+            };
+            let mut diff = if change.working_copy {
+                self.workdir_diff(old.as_ref())?
+            } else {
+                let new = self.jj_tree(&change.commit_id)?;
+                self.repo.diff_tree_to_tree(
+                    old.as_ref(),
+                    Some(&new),
+                    Some(&mut DiffOptions::new()),
+                )?
+            };
+            diff.find_similar(None)?;
+            let (files, sources) = read_files(&self.repo, &diff)?;
+            // Nothing to review, like the empty working copy jj keeps on top.
+            if files.is_empty() {
+                continue;
+            }
+            all_sources.extend(sources);
+            layers.push((change, files));
+        }
+        let count = layers.len();
+        let parts = layers
+            .into_iter()
+            .enumerate()
+            .map(|(i, (change, files))| {
+                let mut rationale = format!(
+                    "Layer {} of {count}: {} → {}.",
+                    i + 1,
+                    change.base,
+                    change.short
+                );
+                if change.working_copy {
+                    rationale += " The working copy, as it is on disk.";
+                }
+                if change.parents.len() > 1 {
+                    rationale += " A merge, shown against its first parent.";
+                }
+                if change.conflict {
+                    rationale += " Has conflicts: their markers show as added lines.";
+                }
+                if !change.bookmarks.is_empty() {
+                    rationale += &format!(" Bookmarks: {}.", change.bookmarks.join(", "));
+                }
+                (change.title(), rationale, files)
+            })
+            .collect();
+        Ok(Diff::sectioned(parts).with_sources(all_sources))
+    }
+
+    /// A jj commit's tree, with any conflict as jj would check it out.
+    fn jj_tree(&self, commit: &str) -> Result<Tree<'_>> {
+        let id = git2::Oid::from_str(commit)?;
+        let tree = self
+            .repo
+            .find_commit(id)
+            .with_context(|| format!("jj's commit {commit} isn't in git"))?
+            .tree()?;
+        let conflicted = tree
+            .iter()
+            .any(|e| e.name().is_ok_and(|n| n.starts_with(JJ_CONFLICT_PREFIX)));
+        if conflicted {
+            self.materialize(commit, &tree)
+        } else {
+            Ok(tree)
+        }
+    }
+
+    /// A conflicted commit's tree with each conflicted file's text as jj
+    /// writes it to the working copy, markers included. In git jj keeps
+    /// every side in a folder of its own (`.jjconflict-side-0/…`) and one
+    /// side's text at the file's path, which would read as if the layer
+    /// left the file alone. What this writes goes to memory only.
+    fn materialize(&self, commit: &str, tree: &Tree<'_>) -> Result<Tree<'_>> {
+        let mut index = git2::Index::new()?;
+        index.read_tree(tree)?;
+        let mut paths = std::collections::BTreeSet::new();
+        for entry in tree.iter() {
+            let Ok(name) = entry.name() else {
+                continue;
+            };
+            if name == JJ_CONFLICT_README {
+                let _ = index.remove_path(Path::new(name));
+                continue;
+            }
+            if !name.starts_with(JJ_CONFLICT_PREFIX) {
+                continue;
+            }
+            index.remove_dir(Path::new(name), 0)?;
+            let object = entry.to_object(&self.repo)?;
+            if let Some(side) = object.as_tree() {
+                side.walk(git2::TreeWalkMode::PreOrder, |dir, e| {
+                    if e.kind() == Some(git2::ObjectType::Blob)
+                        && let Ok(file) = e.name()
+                    {
+                        paths.insert(format!("{dir}{file}"));
+                    }
+                    git2::TreeWalkResult::Ok
+                })?;
+            }
+        }
+        for path in paths {
+            let Some(text) = jj::file_at(self.workdir(), commit, &path) else {
+                let _ = index.remove_path(Path::new(&path));
+                continue;
+            };
+            let mut entry = index
+                .get_path(Path::new(&path), 0)
+                .unwrap_or_else(|| new_index_entry(&path));
+            entry.id = self.repo.blob(&text)?;
+            entry.file_size = text.len() as u32;
+            index.add(&entry)?;
+        }
+        let id = index.write_tree_to(&self.repo)?;
+        Ok(self.repo.find_tree(id)?)
+    }
+}
+
+/// What the folders jj keeps a conflict's sides in start with.
+const JJ_CONFLICT_PREFIX: &str = ".jjconflict-";
+/// The note jj leaves at the top of a conflicted commit's tree in git.
+const JJ_CONFLICT_README: &str = "JJ-CONFLICT-README";
+
+/// An index entry for a regular file at `path`, to fill in.
+fn new_index_entry(path: &str) -> git2::IndexEntry {
+    git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: 0o100644,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id: git2::Oid::ZERO_SHA1,
+        flags: path.len().min(0xfff) as u16,
+        flags_extended: 0,
+        path: path.as_bytes().to_vec(),
+    }
+}
+
+/// `path` as the file system resolves it, or as given if it can't.
+fn fs_canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The id of git's empty tree.
@@ -964,6 +1189,136 @@ mod tests {
                 .unwrap()
                 .load()
                 .is_err()
+        );
+    }
+
+    /// Runs jj in `dir`, or `None` when it isn't installed.
+    fn run_jj(dir: &Path, args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("jj")
+            .args(args)
+            .current_dir(dir)
+            .env("JJ_USER", "test")
+            .env("JJ_EMAIL", "test@example.com")
+            .env("JJ_EDITOR", "false")
+            .output()
+            .ok()?;
+        assert!(
+            out.status.success(),
+            "jj {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    #[test]
+    fn loads_a_jj_stack_change_by_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init_opts(
+            dir.path(),
+            git2::RepositoryInitOptions::new().initial_head("main"),
+        )
+        .unwrap();
+        fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        commit_all(&repo, "init");
+        let jj = |args: &[&str]| run_jj(dir.path(), args);
+        if jj(&["git", "init", "--colocate"]).is_none() {
+            eprintln!("jj isn't installed, skipping");
+            return;
+        }
+        // No remote, so say where trunk is.
+        jj(&[
+            "config",
+            "set",
+            "--repo",
+            "revset-aliases.\"trunk()\"",
+            "main",
+        ]);
+        jj(&["new", "main", "-m", "First layer"]);
+        fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        jj(&["new", "-m", "Second layer"]);
+        fs::write(dir.path().join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        jj(&["new"]);
+
+        let source = GitSource::jj(dir.path(), None).unwrap();
+        let first = jj(&[
+            "log",
+            "--no-graph",
+            "-r",
+            "description(substring:\"First\")",
+            "-T",
+            "change_id",
+        ])
+        .unwrap();
+        let short = jj(&[
+            "log",
+            "--no-graph",
+            "-r",
+            &first,
+            "-T",
+            "change_id.shortest(8)",
+        ])
+        .unwrap();
+        assert!(
+            source
+                .state_file()
+                .ends_with(format!("rrrev/jj-{}.json", &first[..12])),
+            "{:?}",
+            source.state_file()
+        );
+        assert!(
+            source
+                .describe()
+                .starts_with(&format!("jj stack main ← {short} ← ")),
+            "{}",
+            source.describe()
+        );
+
+        let diff = source.load().unwrap();
+        // The empty working copy on top has nothing to review.
+        assert_eq!(diff.sections.len(), 2);
+        assert_eq!(diff.sections[0].title, format!("{short} First layer"));
+        assert_eq!(
+            diff.sections[0].rationale,
+            format!("Layer 1 of 2: main → {short}.")
+        );
+        assert!(diff.sections[1].title.ends_with(" Second layer"));
+        let paths: Vec<_> = diff.files.iter().map(|f| f.path()).collect();
+        assert_eq!(paths, ["a.txt", "a.txt", "b.txt"]);
+        assert_eq!(added(&diff), ["four", "TWO", "b"]);
+
+        // An edit jj hasn't snapshotted yet shows in the working copy's layer.
+        fs::write(dir.path().join("c.txt"), "c\n").unwrap();
+        let diff = source.load().unwrap();
+        assert_eq!(diff.sections.len(), 3);
+        assert_eq!(
+            diff.sections[2].title.split_once(' ').unwrap().1,
+            "(no description)"
+        );
+        assert!(diff.sections[2].rationale.contains("The working copy"));
+        assert_eq!(added(&diff), ["four", "TWO", "b", "c"]);
+        fs::remove_file(dir.path().join("c.txt")).unwrap();
+
+        // A fix to the first layer that the second one conflicts with: the
+        // second shows the markers rather than jj's own bookkeeping.
+        jj(&["new", "-A", &first]);
+        fs::write(dir.path().join("a.txt"), "one\ntwo-ish\nthree\nfour\n").unwrap();
+        jj(&["squash"]);
+        let diff = source.load().unwrap();
+        assert!(
+            diff.sections[1].rationale.contains("Has conflicts"),
+            "{:?}",
+            diff.sections
+        );
+        let paths: Vec<_> = diff.files[diff.sections[1].files.clone()]
+            .iter()
+            .map(|f| f.path())
+            .collect();
+        assert_eq!(paths, ["a.txt", "b.txt"]);
+        assert!(
+            added(&diff).iter().any(|l| l.starts_with("<<<<<<<")),
+            "{:?}",
+            added(&diff)
         );
     }
 

@@ -43,5 +43,8 @@
 ## Deferred on purpose
 
 - [ ] Have the app hand comments to an AI agent itself (a new `CommentSink` in `src/export.rs`). Left out so the harness and session stay yours: `Y` copies a brief to paste into one, and `rrrev --export md | claude -p "apply these review comments"` pipes them.
-- [ ] More diff sources behind `DiffSource` (`src/diff/mod.rs`): jj, a diff piped in on stdin (needs keys read from `/dev/tty`).
+- [x] jj stacks (`rrrev jj`), read through git in a colocated workspace.
+- [ ] jj workspaces that aren't colocated (the ones `jj workspace add` makes): no `.git` to read through.
+- [ ] What each jj layer changed since the last review: `jj interdiff` / evolog per layer, from a handoff operation.
+- [ ] More diff sources behind `DiffSource` (`src/diff/mod.rs`): a diff piped in on stdin (needs keys read from `/dev/tty`).
 - [ ] Let the organizer split large hunks across groups (it works on whole hunks today).
