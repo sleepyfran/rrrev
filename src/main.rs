@@ -47,7 +47,7 @@ use app::{App, Effect};
 use appearance::Appearance;
 use ask::Assistant;
 use diff::DiffSource;
-use diff::git::{DiffSpec, GitSource};
+use diff::git::{DiffSpec, GitSource, JjReview};
 use export::{CommentSink, FileSink, Format};
 use highlight::Highlighter;
 use keymap::KeyHandler;
@@ -185,6 +185,11 @@ fn main() -> Result<()> {
     // Load before entering the alternate screen so errors print normally.
     let state_file = source.state_file();
     let review = ReviewState::load(&state_file)?;
+    // For `I`, the change sets since each jj layer's original version.
+    source.set_jj_review(JjReview {
+        originals: review.originals(),
+        ..Default::default()
+    });
 
     if let Some(format) = cli.export {
         let format = Format::parse(&format)
@@ -203,6 +208,8 @@ fn main() -> Result<()> {
     let result = match load_on_screen(&mut terminal, &source, theme.palette(appearance)) {
         Ok(Some((title, diff))) => {
             let mut app = App::new(title, diff, review);
+            // The jj layers seen for the first time are as they started.
+            app.record_originals();
             app.grammars.status = Some(languages::manage::status);
             app.set_appearance(appearance);
             app.set_theme(theme);
@@ -274,6 +281,10 @@ type PlanResult = (u64, Result<Plan>);
 type WalkthroughResult = (u64, Result<Walkthrough>);
 /// What a background question sends back: its job id and the answer.
 type AskResult = (u64, Result<String>);
+/// What a load for the review's sake sends back: the review generation it
+/// was for, and the diff with its title and whether `I` had nothing to
+/// show, so the stack came instead.
+type ReviewLoad = (u64, Result<(diff::Diff, String, bool)>);
 /// What a grammar build sends back: the language, and whether it worked.
 type BuildResult = (String, Result<()>);
 
@@ -313,6 +324,7 @@ fn run(
     let (walks_tx, walks): (Sender<WalkthroughResult>, Receiver<WalkthroughResult>) =
         mpsc::channel();
     let (builds_tx, builds): (Sender<BuildResult>, Receiver<BuildResult>) = mpsc::channel();
+    let (reviews_tx, reviews): (Sender<ReviewLoad>, Receiver<ReviewLoad>) = mpsc::channel();
     let mut running: Option<Running> = None;
     let mut asking: Option<Running> = None;
     let mut walking: Option<Running> = None;
@@ -326,6 +338,10 @@ fn run(
     let diffs = watch::DiffWatch::start(source, &app.diff);
     let mut file_watch = watch::FileWatch::default();
     let mut waiting: Option<diff::Diff> = None;
+    // The review's generation the source last loaded for.
+    let mut synced = app.source_generation;
+    // What to say once that load is on screen, which a reload would clear.
+    let mut note: Option<String> = None;
     while !app.should_quit {
         app.offer_grammar();
         terminal
@@ -378,6 +394,32 @@ fn run(
         if let Some(diff) = diffs.changed() {
             waiting = Some(diff);
         }
+        if source.is_jj() && app.source_generation != synced {
+            synced = app.source_generation;
+            start_review_load(app, source, reviews_tx.clone());
+        }
+        while let Ok((generation, result)) = reviews.try_recv() {
+            // A load for a switch that's since been switched again is stale.
+            if generation != synced {
+                continue;
+            }
+            app.switching = None;
+            match result {
+                Ok((diff, title, fell_back)) => {
+                    if fell_back {
+                        app.interdiff = false;
+                        note = Some("No change sets since the original".to_string());
+                    }
+                    app.title = title;
+                    waiting = Some(diff);
+                }
+                Err(e) => app.message = Some(format!("error: {e:#}")),
+            }
+        }
+        // One loaded before the review last changed how to look is stale.
+        if source.is_jj() && waiting.as_ref().is_some_and(|d| d.generation != synced) {
+            waiting = None;
+        }
         if app.can_reload() {
             follow_edits(
                 app,
@@ -387,6 +429,11 @@ fn run(
                 &mut highlighter,
                 lsp,
             );
+        }
+        if waiting.is_none()
+            && let Some(said) = note.take()
+        {
+            app.message = Some(said);
         }
         while let Ok((job, result)) = answers.try_recv() {
             if asking.as_ref().is_some_and(|r| r.job == job) {
@@ -831,6 +878,44 @@ fn read_source(path: &Path) -> Option<diff::Source> {
 /// Takes in what changed on disk since the last look: the diff `waiting`
 /// from the watcher, and the file open in the file view if it's the
 /// working tree's. Anything that did change lights up the title bar.
+/// Loads the diff again for the review's sake (`I` switched, or the
+/// originals reset) on a thread of its own, as it takes a moment, with the
+/// status line saying so meanwhile. Switching to the change sets since the
+/// originals when there are none brings the stack instead.
+fn start_review_load(app: &mut App, source: &GitSource, done: Sender<ReviewLoad>) {
+    let review = JjReview {
+        originals: app.review.originals(),
+        interdiff: app.interdiff,
+        generation: app.source_generation,
+    };
+    // Shared with the watcher's handle too, so its loads follow along.
+    source.set_jj_review(review.clone());
+    let loader = match source.reopen() {
+        Ok(loader) => loader,
+        Err(e) => {
+            app.message = Some(format!("error: {e:#}"));
+            return;
+        }
+    };
+    app.switching = Some(Instant::now());
+    thread::spawn(move || {
+        let load = || -> Result<(diff::Diff, String, bool)> {
+            let mut diff = loader.load()?;
+            let fell_back = review.interdiff && diff.files.is_empty();
+            if fell_back {
+                loader.set_jj_review(JjReview {
+                    interdiff: false,
+                    ..review.clone()
+                });
+                diff = loader.load()?;
+            }
+            Ok((diff, loader.describe(), fell_back))
+        };
+        // Nobody listening means rrrev quit meanwhile.
+        let _ = done.send((review.generation, load()));
+    });
+}
+
 fn follow_edits(
     app: &mut App,
     waiting: &mut Option<diff::Diff>,

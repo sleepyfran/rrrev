@@ -20,6 +20,7 @@ mod notes;
 mod plan;
 mod reload;
 mod search;
+mod since;
 mod theme;
 mod verdict;
 mod view;
@@ -124,6 +125,15 @@ pub struct App {
     /// Whether removed lines are shown; `-` hides them, leaving the file as
     /// it is now.
     pub show_removals: bool,
+    /// Whether a jj stack shows the change sets made to each layer since
+    /// its original version, rather than the whole stack.
+    pub interdiff: bool,
+    /// Goes up when the diff has to be loaded again for the review's sake
+    /// (switching `I`, resetting the originals), for the loop to do it.
+    pub source_generation: u64,
+    /// Since when the diff has been loading for the review's sake, for the
+    /// status line to say so; `None` when it isn't.
+    pub switching: Option<std::time::Instant>,
     /// Extra lines of the file shown around hunks, by `(file, hunk)`.
     pub expanded: HashMap<(usize, usize), context::Expansion>,
     /// The AI's notes from the plan, placed on the diff.
@@ -208,6 +218,9 @@ impl App {
             highlight_search: false,
             help_scroll: None,
             show_removals: true,
+            interdiff: false,
+            source_generation: 0,
+            switching: None,
             expanded: HashMap::new(),
             notes: Vec::new(),
             ask: AskPanel::default(),
@@ -381,6 +394,7 @@ impl App {
             Action::ExpandScope => self.expand_scope(),
             Action::ResetContext => self.reset_context(),
             Action::ToggleRemovals => self.toggle_removals(),
+            Action::ToggleInterdiff => self.toggle_interdiff(),
             Action::Ask => self.start_ask(),
             Action::ToggleAskPanel => self.toggle_ask_panel(),
             Action::ClearAsk => self.ask_to_clear(),

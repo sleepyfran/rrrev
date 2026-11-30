@@ -141,6 +141,7 @@ impl KeyHandler {
             (None, KeyCode::Char('S')) => Action::ToggleVerdict,
             (None, KeyCode::Char('T')) => Action::PickTheme,
             (None, KeyCode::Char('-')) => Action::ToggleRemovals,
+            (None, KeyCode::Char('I')) => Action::ToggleInterdiff,
             _ => return None,
         };
         Some(action)

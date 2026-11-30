@@ -106,6 +106,9 @@ impl App {
         fresh.compact = self.compact;
         fresh.focus = self.focus;
         fresh.show_removals = self.show_removals;
+        fresh.interdiff = self.interdiff;
+        fresh.source_generation = self.source_generation;
+        fresh.switching = self.switching;
         fresh.search = self.search.take();
         fresh.highlight_search = self.highlight_search;
         fresh.next_job = self.next_job;
@@ -201,6 +204,7 @@ impl App {
 
         fresh.file_view = self.file_view.take();
         fresh.message = None;
+        fresh.record_originals();
         *self = fresh;
     }
 }

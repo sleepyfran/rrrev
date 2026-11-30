@@ -37,6 +37,10 @@ pub struct ReviewState {
     /// The latest walkthrough, as the AI returned it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     walkthrough: Option<Walkthrough>,
+    /// Per jj change id, the version of it (commit id) first seen, which
+    /// `I` lists the change sets since; it moves on `:reset-original` only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    originals: BTreeMap<String, String>,
     /// Set when there are changes that haven't been saved yet.
     #[serde(skip)]
     dirty: bool,
@@ -184,6 +188,28 @@ impl ReviewState {
 
     pub fn clear_walkthrough(&mut self) {
         self.dirty |= self.walkthrough.take().is_some();
+    }
+
+    /// Every jj change's original version, which `I` compares with.
+    pub fn originals(&self) -> BTreeMap<String, String> {
+        self.originals.clone()
+    }
+
+    /// `version` is `change`'s original, unless it already has one.
+    pub fn record_original(&mut self, change: &str, version: &str) {
+        if !self.originals.contains_key(change) {
+            self.originals
+                .insert(change.to_string(), version.to_string());
+            self.dirty = true;
+        }
+    }
+
+    /// `version` is `change`'s original from now on.
+    pub fn reset_original(&mut self, change: &str, version: &str) {
+        let old = self
+            .originals
+            .insert(change.to_string(), version.to_string());
+        self.dirty |= old.as_deref() != Some(version);
     }
 
     /// Whether line `line` of hunk `id` has been on screen.

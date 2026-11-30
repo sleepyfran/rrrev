@@ -169,9 +169,174 @@ pub fn file_at(workdir: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
     .ok()
 }
 
+/// One version in jj's evolog of a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    commit: String,
+    change: String,
+    /// The description's first line.
+    summary: String,
+    /// What the operation that made it was, like `snapshot working copy`.
+    operation: String,
+}
+
+/// Every version `rev` went through, as jj's evolog has them, newest first.
+fn evolution(workdir: &Path, rev: &str) -> Result<Vec<Entry>> {
+    let template = concat!(
+        r#"commit.commit_id() ++ "\t" ++ commit.change_id() ++ "\t""#,
+        r#" ++ commit.description().first_line() ++ "\t""#,
+        r#" ++ operation.description().first_line() ++ "\n""#,
+    );
+    let out = jj(
+        workdir,
+        &["evolog", "--no-graph", "-r", rev, "-T", template],
+    )?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.splitn(4, '\t');
+            Some(Entry {
+                commit: parts.next()?.to_string(),
+                change: parts.next()?.to_string(),
+                summary: parts.next().unwrap_or("").trim().to_string(),
+                operation: parts.next().unwrap_or("").trim().to_string(),
+            })
+        })
+        .collect())
+}
+
+/// A change set made to a layer: from one version of it to a later one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeSet {
+    pub from: String,
+    pub to: String,
+    /// What it was: the descriptions of the changes folded in (the
+    /// `review: …` steps an agent squashes), or how it was made.
+    pub label: String,
+}
+
+/// What a change set made by editing the layer itself is called.
+pub const EDITED_IN_PLACE: &str = "edited in place";
+
+/// The change sets made to `change` since its version `original`, oldest
+/// first, from jj's evolog. `None` when the evolog doesn't go back to
+/// `original` (or jj can't say), for the caller to compare the two directly.
+pub fn change_sets(workdir: &Path, change: &Change, original: &str) -> Option<Vec<ChangeSet>> {
+    let evolog = evolution(workdir, &change.commit_id).ok()?;
+    sets_in(&evolog, &change.change_id, original)
+}
+
+/// `change_sets` on an evolog.
+fn sets_in(evolog: &[Entry], change: &str, original: &str) -> Option<Vec<ChangeSet>> {
+    // The change's own versions, newest first, each with what was folded
+    // into it on the way from the version before.
+    let mut versions: Vec<(&Entry, Vec<&str>)> = Vec::new();
+    let mut folded: Vec<&str> = Vec::new();
+    let mut found = false;
+    for entry in evolog {
+        if entry.change != change {
+            if !entry.summary.is_empty() && !folded.contains(&entry.summary.as_str()) {
+                folded.push(&entry.summary);
+            }
+            continue;
+        }
+        if let Some(last) = versions.last_mut() {
+            // In the evolog, what was folded in comes after the version it
+            // made, newest first.
+            last.1 = std::mem::take(&mut folded);
+            last.1.reverse();
+        }
+        folded.clear();
+        versions.push((entry, Vec::new()));
+        if entry.commit == original {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return None;
+    }
+    let mut sets: Vec<ChangeSet> = Vec::new();
+    for pair in versions.windows(2).rev() {
+        let ((to, folded), (from, _)) = (&pair[0], &pair[1]);
+        let label = if folded.is_empty() {
+            EDITED_IN_PLACE.to_string()
+        } else {
+            folded.join("; ")
+        };
+        // A run of edits to the layer itself (each snapshot is a version)
+        // is one change set.
+        if label == EDITED_IN_PLACE
+            && let Some(last) = sets.last_mut()
+            && last.label == EDITED_IN_PLACE
+        {
+            last.to = to.commit.clone();
+            continue;
+        }
+        sets.push(ChangeSet {
+            from: from.commit.clone(),
+            to: to.commit.clone(),
+            label,
+        });
+    }
+    Some(sets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(commit: &str, change: &str, summary: &str, operation: &str) -> Entry {
+        Entry {
+            commit: commit.into(),
+            change: change.into(),
+            summary: summary.into(),
+            operation: operation.into(),
+        }
+    }
+
+    #[test]
+    fn change_sets_follow_the_evolog_from_the_original() {
+        // Newest first, as jj prints it: two fixes squashed in, then two
+        // snapshots of an edit made in place, on top of the original.
+        let evolog = [
+            entry("v4", "layer", "Add the store", "squash commits into v3"),
+            entry(
+                "f2b",
+                "fix2",
+                "review: handle expiry",
+                "snapshot working copy",
+            ),
+            entry("f2a", "fix2", "review: handle expiry", "new empty commit"),
+            entry("v3", "layer", "Add the store", "squash commits into v2"),
+            entry("f1", "fix1", "review: rename get", "snapshot working copy"),
+            entry("v2", "layer", "Add the store", "snapshot working copy"),
+            entry("v1", "layer", "Add the store", "snapshot working copy"),
+            entry("v0", "layer", "Add the store", "snapshot working copy"),
+            entry("old", "layer", "Add the store", "new empty commit"),
+            entry(
+                "x",
+                "earlier",
+                "review: from before the original",
+                "snapshot",
+            ),
+        ];
+        let sets = sets_in(&evolog, "layer", "v0").unwrap();
+        let summary: Vec<_> = sets
+            .iter()
+            .map(|s| (s.from.as_str(), s.to.as_str(), s.label.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("v0", "v2", EDITED_IN_PLACE),
+                ("v2", "v3", "review: rename get"),
+                ("v3", "v4", "review: handle expiry"),
+            ]
+        );
+        assert_eq!(sets_in(&evolog, "layer", "v4"), Some(Vec::new()));
+        assert_eq!(sets_in(&evolog, "layer", "gone"), None);
+    }
 
     #[test]
     fn reads_changes_from_the_template_output() {

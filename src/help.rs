@@ -85,6 +85,14 @@ pub const SECTIONS: &[Section] = &[
                 "-",
                 "hide / show removed lines: the file as it is now, with the additions still marked",
             ),
+            (
+                "I",
+                "jj stacks: the change sets made to each layer since rrrev first saw it, or the whole stack again",
+            ),
+            (
+                ":reset-original",
+                "jj stacks: the stack as it is now is what `I` lists change sets since",
+            ),
         ],
     },
     Section {

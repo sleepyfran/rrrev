@@ -807,6 +807,13 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
         Some(job) => format!("{} asking… · ", spinner(job.started)),
         None => String::new(),
     };
+    let switching = match app.switching {
+        Some(started) if app.interdiff => {
+            format!("{} loading change sets… · ", spinner(started))
+        }
+        Some(started) => format!("{} loading the stack… · ", spinner(started)),
+        None => String::new(),
+    };
     let seen = format!("{}% seen · ", app.line_stats().seen_percent());
     let badge = updated.map(|lit| {
         let style = if lit {
@@ -821,7 +828,7 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
     });
     let badge_width = badge.as_ref().map_or(0, |b| b.content.chars().count() + 1);
     let right = format!(
-        "{organizing}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
+        "{switching}{organizing}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
         progress.reviewed, progress.total
     );
     // In a narrow pane the status on the right matters more than the title.

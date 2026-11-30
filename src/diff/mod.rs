@@ -42,6 +42,12 @@ pub struct Diff {
     /// Per file, which lines of the old and new sides are plumbing, found
     /// the first time a hunk asks: `None` for a language with no grammar.
     plumbing: Vec<[OnceLock<Option<Vec<bool>>>; 2]>,
+    /// The layers as they are now, for a source that tracks them across
+    /// rewrites (jj), whether or not this diff shows them.
+    pub layers: Vec<Revision>,
+    /// Which of its source's ways of looking this was loaded with, so one
+    /// loaded before the user switched isn't shown after; 0 for most.
+    pub generation: u64,
 }
 
 /// A file's full text, line by line.
@@ -81,6 +87,13 @@ pub struct Section {
     pub files: Range<usize>,
 }
 
+/// A layer as jj knows it: its change, and the version of it (commit) now.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Revision {
+    pub change: String,
+    pub version: String,
+}
+
 impl Diff {
     /// Builds a diff, giving every hunk its content-based id.
     pub fn new(mut files: Vec<FileDiff>) -> Self {
@@ -109,6 +122,8 @@ impl Diff {
             words,
             outlines: Vec::new(),
             plumbing: Vec::new(),
+            layers: Vec::new(),
+            generation: 0,
         }
     }
 
@@ -123,6 +138,8 @@ impl Diff {
         for s in &self.sections {
             (&s.title, &s.rationale, s.files.start, s.files.end).hash(&mut h);
         }
+        self.layers.hash(&mut h);
+        self.generation.hash(&mut h);
         for f in &self.files {
             (&f.old_path, &f.new_path, f.status, f.is_binary).hash(&mut h);
             for hunk in &f.hunks {

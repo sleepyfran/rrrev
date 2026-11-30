@@ -91,6 +91,9 @@ pub enum Action {
     ResetContext,
     /// `-`: show / hide removed lines, leaving the file as it is now.
     ToggleRemovals,
+    /// `I`: in a jj stack, the change sets made to each layer since its
+    /// original version, or the whole stack again.
+    ToggleInterdiff,
     /// `a`: ask the AI about the line, selection or hunk.
     Ask,
     /// `A`: show / hide the ask panel.

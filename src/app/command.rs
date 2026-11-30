@@ -47,6 +47,7 @@ impl App {
             "ask" => self.ask_command(&args),
             "comments" => self.open_comments_menu(),
             "verdict" => self.show_verdict = true,
+            "reset-original" => self.reset_originals(),
             "theme" | "colorscheme" | "colo" => self.theme_command(&args),
             "lsp" => match args.as_slice() {
                 [] => self.effect = Some(Effect::Lsp { restart: false }),

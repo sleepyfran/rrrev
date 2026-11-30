@@ -1,11 +1,13 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use git2::{Commit, Delta, DiffOptions, Patch, Repository, Tree};
 
 use super::jj;
 use super::stack::Stack;
-use super::{Diff, DiffLine, DiffSource, FileDiff, FileStatus, Hunk, LineKind, Sources};
+use super::{Diff, DiffLine, DiffSource, FileDiff, FileStatus, Hunk, LineKind, Revision, Sources};
 
 /// Which two snapshots of the repository to compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,12 +72,26 @@ impl DiffSpec {
 pub struct GitSource {
     repo: Repository,
     spec: DiffSpec,
+    /// For jj: what the reviewer has reviewed and how they're looking,
+    /// shared with the handles `reopen` makes, so the watcher's loads
+    /// follow along.
+    jj_review: Arc<Mutex<JjReview>>,
+}
+
+/// What a jj source needs from the review to load: each layer's original
+/// version, and whether to show the change sets since rather than the stack.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JjReview {
+    pub originals: BTreeMap<String, String>,
+    pub interdiff: bool,
+    /// Goes up with every change, and stamps the diffs loaded with it.
+    pub generation: u64,
 }
 
 impl GitSource {
     pub fn discover(path: impl AsRef<Path>, spec: DiffSpec) -> Result<Self> {
         let repo = Repository::discover(path).context("not inside a git repository")?;
-        Ok(Self { repo, spec })
+        Self::open(repo, spec)
     }
 
     /// What the checked-out branch adds since it split off `base`, or off
@@ -90,10 +106,7 @@ impl GitSource {
                 .context("no `main` or `master` branch, name the one to compare with: `rrrev branch <base>`")?
                 .to_string(),
         };
-        let source = Self {
-            repo,
-            spec: DiffSpec::Branch { base },
-        };
+        let source = Self::open(repo, DiffSpec::Branch { base })?;
         if let DiffSpec::Branch { base } = &source.spec
             && source.current_branch().as_deref() == Some(base.as_str())
         {
@@ -123,10 +136,7 @@ impl GitSource {
             .and_then(|b| Stack::from_metadata(repo.commondir(), &b, contains))
             .or_else(|| Stack::detect(repo.commondir(), &workdir))
             .context("the current branch is not part of a stack (see `gh stack view`)")?;
-        Ok(Self {
-            repo,
-            spec: DiffSpec::Stack(stack),
-        })
+        Self::open(repo, DiffSpec::Stack(stack))
     }
 
     /// The jj stack around the working copy (or the changes `revset`
@@ -160,14 +170,31 @@ impl GitSource {
         if matches!(spec, DiffSpec::Jj { .. }) {
             repo.odb()?.add_new_mempack_backend(1000)?;
         }
-        Ok(Self { repo, spec })
+        Ok(Self {
+            repo,
+            spec,
+            jj_review: Default::default(),
+        })
     }
 
     /// The same source on a repository handle of its own, for another
     /// thread to load from.
     pub fn reopen(&self) -> Result<Self> {
         let repo = Repository::discover(self.workdir()).context("not inside a git repository")?;
-        Self::open(repo, self.spec.clone())
+        let mut source = Self::open(repo, self.spec.clone())?;
+        source.jj_review = Arc::clone(&self.jj_review);
+        Ok(source)
+    }
+
+    /// Whether this is a jj stack, whose layers can be compared with the
+    /// versions last reviewed.
+    pub fn is_jj(&self) -> bool {
+        matches!(self.spec, DiffSpec::Jj { .. })
+    }
+
+    /// What the next loads go by, for a jj source.
+    pub fn set_jj_review(&self, review: JjReview) {
+        *self.jj_review.lock().unwrap_or_else(|e| e.into_inner()) = review;
     }
 
     /// Where jj records its operations, for a jj source: any change there
@@ -494,12 +521,18 @@ impl DiffSource for GitSource {
                         .iter()
                         .filter(|c| !(c.working_copy && c.description.is_empty()))
                         .map(|c| c.short.as_str());
+                    let interdiff = self.jj_review.lock().is_ok_and(|r| r.interdiff);
                     format!(
-                        "jj stack {}",
+                        "jj stack {}{}",
                         std::iter::once(changes[0].base.as_str())
                             .chain(layers)
                             .collect::<Vec<_>>()
-                            .join(" ← ")
+                            .join(" ← "),
+                        if interdiff {
+                            " · change sets since the original"
+                        } else {
+                            ""
+                        }
                     )
                 }
                 _ => format!("jj {revset}"),
@@ -559,18 +592,42 @@ impl DiffSource for GitSource {
 }
 
 impl GitSource {
-    /// Each change `revset` names against its first parent. The working
-    /// copy's change is read from disk, as jj hasn't necessarily seen the
-    /// latest edits; the others are commits.
+    /// Each change `revset` names against its first parent, or, when the
+    /// review asks, the change sets made to each since its original
+    /// version. The working copy's change is read from disk, as jj hasn't
+    /// necessarily seen the latest edits; the others are commits.
     fn load_jj(&self, revset: &str) -> Result<Diff> {
+        let review = self
+            .jj_review
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let changes = jj::changes(self.workdir(), revset)?;
+        // The working copy has no version to come back to.
+        let layers = changes
+            .iter()
+            .filter(|c| !c.working_copy)
+            .map(|c| Revision {
+                change: c.change_id.clone(),
+                version: c.commit_id.clone(),
+            })
+            .collect();
+        let mut diff = if review.interdiff {
+            self.load_change_sets(&changes, &review.originals)?
+        } else {
+            self.load_layers(&changes)?
+        };
+        diff.layers = layers;
+        diff.generation = review.generation;
+        Ok(diff)
+    }
+
+    /// The stack, one section per change against its first parent.
+    fn load_layers(&self, changes: &[jj::Change]) -> Result<Diff> {
         let mut layers = Vec::new();
         let mut all_sources = Vec::new();
-        for change in &changes {
-            let old = match change.parents.first() {
-                Some(parent) if parent != jj::ROOT_PARENT => Some(self.jj_tree(parent)?),
-                _ => None,
-            };
+        for change in changes {
+            let old = self.jj_parent_tree(change)?;
             let mut diff = if change.working_copy {
                 self.workdir_diff(old.as_ref())?
             } else {
@@ -617,6 +674,134 @@ impl GitSource {
             })
             .collect();
         Ok(Diff::sectioned(parts).with_sources(all_sources))
+    }
+
+    /// The change sets made to each layer since its original version, one
+    /// section each, oldest first within a layer. A change set that only
+    /// moved the layer onto a new parent has nothing of its own and is
+    /// left out.
+    fn load_change_sets(
+        &self,
+        changes: &[jj::Change],
+        originals: &BTreeMap<String, String>,
+    ) -> Result<Diff> {
+        let mut parts = Vec::new();
+        let mut all_sources = Vec::new();
+        for change in changes.iter().filter(|c| !c.working_copy) {
+            let Some(original) = originals.get(&change.change_id) else {
+                continue;
+            };
+            if *original == change.commit_id {
+                continue;
+            }
+            let sets = jj::change_sets(self.workdir(), change, original).unwrap_or_else(|| {
+                vec![jj::ChangeSet {
+                    from: original.clone(),
+                    to: change.commit_id.clone(),
+                    label: "everything since the original".to_string(),
+                }]
+            });
+            let mut shown = Vec::new();
+            for set in sets {
+                let Some(interdiff) = self.interdiff(&set.from, &set.to)? else {
+                    continue;
+                };
+                if !interdiff.files.is_empty() {
+                    shown.push((set, interdiff));
+                }
+            }
+            let count = shown.len();
+            for (i, (set, interdiff)) in shown.into_iter().enumerate() {
+                let mut rationale = format!(
+                    "Change set {} of {count} to {} since rrrev first saw it.",
+                    i + 1,
+                    change.title()
+                );
+                if interdiff.approximate {
+                    rationale += " Roughly: replaying the version before onto this one's parent conflicts, so changes underneath may show too.";
+                }
+                parts.push((
+                    format!("{} ▸ {}", change.short, set.label),
+                    rationale,
+                    interdiff.files,
+                ));
+                all_sources.extend(interdiff.sources);
+            }
+        }
+        Ok(Diff::sectioned(parts).with_sources(all_sources))
+    }
+
+    /// The tree a jj change is shown against: its first parent's, or none
+    /// on top of jj's root.
+    fn jj_parent_tree(&self, change: &jj::Change) -> Result<Option<Tree<'_>>> {
+        match change.parents.first() {
+            Some(parent) if parent != jj::ROOT_PARENT => Ok(Some(self.jj_tree(parent)?)),
+            _ => Ok(None),
+        }
+    }
+
+    /// What a jj change changed from its version `from` to its version
+    /// `to`, as `jj interdiff` has it: `from` replayed onto `to`'s parent,
+    /// against `to`, so that what moved underneath doesn't show. `None`
+    /// when either version is gone from the repository.
+    fn interdiff(&self, from: &str, to: &str) -> Result<Option<Interdiff>> {
+        let commit = |id: &str| {
+            git2::Oid::from_str(id)
+                .ok()
+                .and_then(|id| self.repo.find_commit(id).ok())
+        };
+        let (Some(old), Some(new)) = (commit(from), commit(to)) else {
+            return Ok(None);
+        };
+        let empty = self.repo.find_tree(self.repo.treebuilder(None)?.write()?)?;
+        let parent_tree = |c: &Commit<'_>| -> Result<Tree<'_>> {
+            match c.parent_id(0) {
+                Ok(id) => self.jj_tree(&id.to_string()),
+                Err(_) => Ok(empty.clone()),
+            }
+        };
+        let (old_parent, new_parent) = (parent_tree(&old)?, parent_tree(&new)?);
+        let old_tree = self.jj_tree(from)?;
+        let new_tree = self.jj_tree(to)?;
+        let mut merged = self
+            .repo
+            .merge_trees(&old_parent, &new_parent, &old_tree, None)?;
+        let mut opts = DiffOptions::new();
+        let (replayed, approximate) = if merged.has_conflicts() {
+            // Then the old version as it was, against the new, on the
+            // files either version touches.
+            let mut paths = std::collections::BTreeSet::new();
+            for (before, after) in [(&old_parent, &old_tree), (&new_parent, &new_tree)] {
+                let diff = self
+                    .repo
+                    .diff_tree_to_tree(Some(before), Some(after), None)?;
+                for delta in diff.deltas() {
+                    for file in [delta.old_file(), delta.new_file()] {
+                        if let Some(path) = file.path() {
+                            paths.insert(path.to_path_buf());
+                        }
+                    }
+                }
+            }
+            opts.disable_pathspec_match(true);
+            for path in paths {
+                opts.pathspec(path);
+            }
+            (old_tree, true)
+        } else {
+            let id = merged.write_tree_to(&self.repo)?;
+            (self.repo.find_tree(id)?, false)
+        };
+        let mut diff =
+            self.repo
+                .diff_tree_to_tree(Some(&replayed), Some(&new_tree), Some(&mut opts))?;
+        diff.find_similar(None)?;
+        let (files, sources) = read_files(&self.repo, &diff)?;
+        Ok(Some(Interdiff {
+            files,
+            sources,
+            approximate,
+        }))
     }
 
     /// A jj commit's tree, with any conflict as jj would check it out.
@@ -685,6 +870,15 @@ impl GitSource {
         let id = index.write_tree_to(&self.repo)?;
         Ok(self.repo.find_tree(id)?)
     }
+}
+
+/// What a jj change changed between two of its versions.
+struct Interdiff {
+    files: Vec<FileDiff>,
+    sources: Vec<Sources>,
+    /// Whether the old version couldn't be replayed onto the new parent
+    /// cleanly, so changes underneath may show too.
+    approximate: bool,
 }
 
 /// What the folders jj keeps a conflict's sides in start with.
@@ -1319,6 +1513,107 @@ mod tests {
             added(&diff).iter().any(|l| l.starts_with("<<<<<<<")),
             "{:?}",
             added(&diff)
+        );
+    }
+
+    #[test]
+    fn lists_the_change_sets_made_to_each_jj_layer_since_its_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init_opts(
+            dir.path(),
+            git2::RepositoryInitOptions::new().initial_head("main"),
+        )
+        .unwrap();
+        let lines = |n: usize| -> String { (1..=n).map(|i| format!("line {i}\n")).collect() };
+        fs::write(dir.path().join("a.txt"), lines(30)).unwrap();
+        commit_all(&repo, "init");
+        let jj = |args: &[&str]| run_jj(dir.path(), args);
+        if jj(&["git", "init", "--colocate"]).is_none() {
+            eprintln!("jj isn't installed, skipping");
+            return;
+        }
+        jj(&[
+            "config",
+            "set",
+            "--repo",
+            "revset-aliases.\"trunk()\"",
+            "main",
+        ]);
+        jj(&["new", "main", "-m", "First layer"]);
+        let mut text = lines(30).replace("line 5\n", "five\n");
+        fs::write(dir.path().join("a.txt"), &text).unwrap();
+        jj(&["new", "-m", "Second layer"]);
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        jj(&["new"]);
+        let id = |desc: &str, field: &str| {
+            jj(&[
+                "log",
+                "--no-graph",
+                "-r",
+                &format!("description(substring:\"{desc}\")"),
+                "-T",
+                field,
+            ])
+            .unwrap()
+        };
+        let (first, second) = (id("First", "change_id"), id("Second", "change_id"));
+
+        let source = GitSource::jj(dir.path(), None).unwrap();
+        let stack = source.load().unwrap();
+        // Both layers are tracked, the empty working copy isn't.
+        let tracked: Vec<_> = stack.layers.iter().map(|l| l.change.as_str()).collect();
+        assert_eq!(tracked, [first.as_str(), second.as_str()]);
+        let originals: BTreeMap<String, String> = stack
+            .layers
+            .iter()
+            .map(|l| (l.change.clone(), l.version.clone()))
+            .collect();
+
+        // A fix squashed in, as the jj-stack skill does it, then an edit
+        // made in the layer itself.
+        jj(&["new", "-A", &first, "-m", "review: line 15 too"]);
+        text = text.replace("line 15\n", "fifteen\n");
+        fs::write(dir.path().join("a.txt"), &text).unwrap();
+        jj(&["squash", "-u"]);
+        jj(&["edit", &first]);
+        text = text.replace("line 25\n", "twenty-five\n");
+        fs::write(dir.path().join("a.txt"), &text).unwrap();
+        jj(&["new", &second]);
+
+        // The default view is the whole stack, as it always was.
+        let stack = source.load().unwrap();
+        assert_eq!(stack.sections.len(), 2);
+        assert!(stack.sections[0].title.ends_with(" First layer"));
+        assert_eq!(added(&stack), ["five", "fifteen", "twenty-five", "b"]);
+
+        source.set_jj_review(JjReview {
+            originals,
+            interdiff: true,
+            generation: 7,
+        });
+        let sets = source.load().unwrap();
+        assert_eq!(sets.generation, 7);
+        let short = id("First", "change_id.shortest(8)");
+        let titles: Vec<_> = sets.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                format!("{short} ▸ review: line 15 too"),
+                format!("{short} ▸ edited in place"),
+            ]
+        );
+        assert!(
+            sets.sections[1]
+                .rationale
+                .starts_with("Change set 2 of 2 to ")
+        );
+        // Each change set shows only what it did; the second layer only
+        // moved onto the new first one, so it has none.
+        assert_eq!(added(&sets), ["fifteen", "twenty-five"]);
+        assert!(
+            source
+                .describe()
+                .ends_with(" · change sets since the original")
         );
     }
 
