@@ -65,6 +65,7 @@ impl App {
             && self.dismiss_prompt.is_none()
             && self.language_prompt.is_none()
             && !self.ask.confirm_clear
+            && !self.confirm_quit
             && self.references.is_none()
             && self.hover.is_none()
     }

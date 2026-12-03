@@ -169,6 +169,8 @@ pub struct App {
     /// the hover box can sit by the symbol it's about. `None` when it's off
     /// screen.
     pub cursor_cell: Option<(u16, u16)>,
+    /// The "really quit?" question, while it waits for an answer.
+    pub confirm_quit: bool,
     pub should_quit: bool,
 }
 
@@ -238,6 +240,7 @@ impl App {
             references: None,
             hover: None,
             cursor_cell: None,
+            confirm_quit: false,
             should_quit: false,
         };
         // Plumbing, generated files and files already reviewed start out of
@@ -286,11 +289,14 @@ impl App {
             self.update_help(action);
             return;
         }
-        if self.dismiss_prompt.is_some() || self.language_prompt.is_some() || self.ask.confirm_clear
+        if self.dismiss_prompt.is_some()
+            || self.language_prompt.is_some()
+            || self.ask.confirm_clear
+            || self.confirm_quit
         {
             // Answered through `answer_dismiss_copied`,
-            // `answer_enable_language` or `answer_clear_ask`; nothing else
-            // gets through.
+            // `answer_enable_language`, `answer_clear_ask` or
+            // `answer_quit`; nothing else gets through.
             return;
         }
         if self.walkthrough.is_some() {
@@ -431,9 +437,17 @@ impl App {
                 }
                 self.mode = Mode::Normal;
             }
-            Action::Quit => self.should_quit = true,
+            Action::Quit => self.confirm_quit = true,
         }
         self.scroll_into_view();
+    }
+
+    /// Answers the "really quit?" question.
+    pub fn answer_quit(&mut self, quit: bool) {
+        self.message = None;
+        if std::mem::take(&mut self.confirm_quit) && quit {
+            self.should_quit = true;
+        }
     }
 
     /// Handles a key typed into the comment box, the `:` line or the `/` line.
@@ -495,6 +509,23 @@ impl App {
 mod tests {
     use super::test_support::*;
     use super::*;
+
+    #[test]
+    fn quitting_asks_first() {
+        let mut app = sample_app();
+        app.update(Action::Quit);
+        assert!(app.confirm_quit && !app.should_quit);
+        // While it's up, nothing else gets through.
+        app.update(Action::Down(1));
+        assert_eq!(app.cursor, 0);
+        // No stays.
+        app.answer_quit(false);
+        assert!(!app.confirm_quit && !app.should_quit);
+        // Yes quits.
+        app.update(Action::Quit);
+        app.answer_quit(true);
+        assert!(app.should_quit);
+    }
 
     #[test]
     fn help_scrolls_and_closes_without_acting() {

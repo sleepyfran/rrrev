@@ -469,6 +469,10 @@ fn run(
                 if let Some(clear) = keymap::confirm_action(key) {
                     app.answer_clear_ask(clear);
                 }
+            } else if app.confirm_quit {
+                if let Some(quit) = keymap::confirm_action(key) {
+                    app.answer_quit(quit);
+                }
             } else if app.is_typing() {
                 if let Some(action) = keymap::input_action(key) {
                     app.update_input(action);
