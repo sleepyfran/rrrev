@@ -14,10 +14,25 @@ use crate::walkthrough::{Narrator, Walkthrough};
 const SYSTEM_PROMPT: &str = "\
 You plan code reviews. You get a diff split into hunks, each introduced by a \
 line `=== <id> <path> <hunk header>`. Group the hunks into a short, ordered \
-list of review steps so a reviewer can read the change like a story: first \
-what everything else depends on (data types, interfaces, schemas, \
-configuration), then the core logic, then the call sites and wiring, then \
-tests, then documentation and generated files. Hunks marked as plumbing \
+list of review steps so a reviewer can read the change like a story. Always \
+go from the entrypoint inward, the way a request or a user action travels: \
+start at the layer the outside world touches, then follow the call chain \
+into the layers it depends on, ending at the innermost one. Never start at \
+the bottom and work up. Find the entrypoint from what the diff touches: \
+in a frontend app, begin with the screens and components the user sees, \
+then the hooks and state they use, then the data fetching and API clients, \
+then the types and schemas underneath; in an API or backend service, begin \
+with the routes, handlers or controllers, then the services and business \
+logic they call, then the repositories and data access, then models, \
+migrations and schemas; in a CLI, begin with argument parsing and commands, \
+then the logic they run, then I/O and storage; in a library, begin with the \
+public API, then the internals behind it. Mixed changes (say a backend and \
+a frontend in one diff) follow the same rule per slice: pick the slice a \
+user or caller hits first, and walk it inward before starting the next. \
+When the diff has no clear entrypoint, order from the most outward-facing \
+code to the most foundational. Tests go after the code they cover, or \
+beside it when they cover a single group, then documentation, \
+configuration and generated files last. Hunks marked as plumbing \
 only change imports or exports: put them with the code that needs them, or \
 last when nothing does. Keep hunks that belong \
 together in one group even when they are in different files. Aim for 3 to 9 \
@@ -46,9 +61,25 @@ forces, version bumps, lockfiles and generated files. Hunks marked as \
 plumbing in the diff usually are. List the ids of plumbing hunks in \
 `plumbing`; they stay out of the slides.\n\n\
 Then write slides over the important hunks, in the order that makes the \
-change easiest to follow: what the rest depends on first (data types, \
-interfaces, schemas, configuration), then the core logic, then where it is \
-used, then tests. Each slide is one idea. Its `title` is a few words. Its \
+change easiest to follow. Always go from the entrypoint inward, the way a \
+request or a user action travels: start at the layer the outside world \
+touches, then follow the call chain into the layers it depends on, ending at \
+the innermost one. Never start at the bottom and work up. In a frontend app, \
+begin with the screens and components the user sees, then the hooks and \
+state they use, then the data fetching and API clients, then the types and \
+schemas underneath; in an API or backend service, begin with the routes, \
+handlers or controllers, then the services and business logic they call, \
+then the repositories and data access, then models, migrations and schemas; \
+in a CLI, begin with argument parsing and commands, then the logic they run, \
+then I/O and storage; in a library, begin with the public API, then the \
+internals behind it. A diff mixing several slices (a backend and a frontend, \
+say) follows the same rule per slice: walk the one a user or caller hits \
+first all the way inward before starting the next. With no clear \
+entrypoint, go from the most outward-facing code to the most foundational. \
+Tests come after the code they cover, then configuration. Since each slide \
+connects to the ones before it, introduce what a slide relies on from \
+further in as something coming up next, rather than explaining it early. \
+Each slide is one idea. Its `title` is a few words. Its \
 `body` is Markdown for a narrow terminal pane: what the code on the slide \
 does, why, how it connects to the slides before it, and anything to check \
 closely (a subtle behaviour change, a risk, an edge case). Keep it to a \
