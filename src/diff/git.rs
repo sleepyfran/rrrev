@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -76,6 +76,9 @@ pub struct GitSource {
     /// shared with the handles `reopen` makes, so the watcher's loads
     /// follow along.
     jj_review: Arc<Mutex<JjReview>>,
+    /// For jj: the tree `materialize` made for each conflicted commit, as
+    /// one comes up again and again while loading change sets.
+    materialized: Mutex<HashMap<String, git2::Oid>>,
 }
 
 /// What a jj source needs from the review to load: each layer's original
@@ -174,6 +177,7 @@ impl GitSource {
             repo,
             spec,
             jj_review: Default::default(),
+            materialized: Default::default(),
         })
     }
 
@@ -763,38 +767,54 @@ impl GitSource {
         let (old_parent, new_parent) = (parent_tree(&old)?, parent_tree(&new)?);
         let old_tree = self.jj_tree(from)?;
         let new_tree = self.jj_tree(to)?;
+        // A file neither version touches is its parent's on both sides, so
+        // it can't show: everything happens on the files they do touch,
+        // which keeps a merge in a big repository from going through all
+        // of it.
+        let mut paths = BTreeSet::new();
+        differing_paths(
+            &self.repo,
+            &[old_parent.clone(), old_tree.clone()],
+            "",
+            &mut paths,
+        )?;
+        differing_paths(
+            &self.repo,
+            &[new_parent.clone(), new_tree.clone()],
+            "",
+            &mut paths,
+        )?;
+        let only = |tree: &Tree<'_>| -> Result<Tree<'_>> {
+            let files: Vec<_> = paths
+                .iter()
+                .map(|path| {
+                    let entry = tree
+                        .get_path(Path::new(path))
+                        .ok()
+                        .filter(|e| e.kind() != Some(git2::ObjectType::Tree));
+                    (path.as_str(), entry.map(|e| (e.id(), e.filemode())))
+                })
+                .collect();
+            match with_files(&self.repo, None, &files)? {
+                Some(id) => Ok(self.repo.find_tree(id)?),
+                None => Ok(empty.clone()),
+            }
+        };
+        let (old_parent, new_parent) = (only(&old_parent)?, only(&new_parent)?);
+        let (old_tree, new_tree) = (only(&old_tree)?, only(&new_tree)?);
         let mut merged = self
             .repo
             .merge_trees(&old_parent, &new_parent, &old_tree, None)?;
-        let mut opts = DiffOptions::new();
         let (replayed, approximate) = if merged.has_conflicts() {
-            // Then the old version as it was, against the new, on the
-            // files either version touches.
-            let mut paths = std::collections::BTreeSet::new();
-            for (before, after) in [(&old_parent, &old_tree), (&new_parent, &new_tree)] {
-                let diff = self
-                    .repo
-                    .diff_tree_to_tree(Some(before), Some(after), None)?;
-                for delta in diff.deltas() {
-                    for file in [delta.old_file(), delta.new_file()] {
-                        if let Some(path) = file.path() {
-                            paths.insert(path.to_path_buf());
-                        }
-                    }
-                }
-            }
-            opts.disable_pathspec_match(true);
-            for path in paths {
-                opts.pathspec(path);
-            }
+            // Then the old version as it was, against the new.
             (old_tree, true)
         } else {
             let id = merged.write_tree_to(&self.repo)?;
             (self.repo.find_tree(id)?, false)
         };
-        let mut diff =
-            self.repo
-                .diff_tree_to_tree(Some(&replayed), Some(&new_tree), Some(&mut opts))?;
+        let mut diff = self
+            .repo
+            .diff_tree_to_tree(Some(&replayed), Some(&new_tree), None)?;
         diff.find_similar(None)?;
         let (files, sources) = read_files(&self.repo, &diff)?;
         Ok(Some(Interdiff {
@@ -815,11 +835,24 @@ impl GitSource {
         let conflicted = tree
             .iter()
             .any(|e| e.name().is_ok_and(|n| n.starts_with(JJ_CONFLICT_PREFIX)));
-        if conflicted {
-            self.materialize(commit, &tree)
-        } else {
-            Ok(tree)
+        if !conflicted {
+            return Ok(tree);
         }
+        let cached = self
+            .materialized
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(commit)
+            .copied();
+        if let Some(id) = cached {
+            return Ok(self.repo.find_tree(id)?);
+        }
+        let tree = self.materialize(commit, &tree)?;
+        self.materialized
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(commit.to_string(), tree.id());
+        Ok(tree)
     }
 
     /// A conflicted commit's tree with each conflicted file's text as jj
@@ -828,48 +861,161 @@ impl GitSource {
     /// side's text at the file's path, which would read as if the layer
     /// left the file alone. What this writes goes to memory only.
     fn materialize(&self, commit: &str, tree: &Tree<'_>) -> Result<Tree<'_>> {
-        let mut index = git2::Index::new()?;
-        index.read_tree(tree)?;
-        let mut paths = std::collections::BTreeSet::new();
+        // Only the top of the tree has jj's folders and note: the rest of
+        // it is left as it is, however big the repository.
+        let mut root = self.repo.treebuilder(Some(tree))?;
+        let mut terms = Vec::new();
         for entry in tree.iter() {
             let Ok(name) = entry.name() else {
                 continue;
             };
             if name == JJ_CONFLICT_README {
-                let _ = index.remove_path(Path::new(name));
-                continue;
-            }
-            if !name.starts_with(JJ_CONFLICT_PREFIX) {
-                continue;
-            }
-            index.remove_dir(Path::new(name), 0)?;
-            let object = entry.to_object(&self.repo)?;
-            if let Some(side) = object.as_tree() {
-                side.walk(git2::TreeWalkMode::PreOrder, |dir, e| {
-                    if e.kind() == Some(git2::ObjectType::Blob)
-                        && let Ok(file) = e.name()
-                    {
-                        paths.insert(format!("{dir}{file}"));
-                    }
-                    git2::TreeWalkResult::Ok
-                })?;
+                root.remove(name)?;
+            } else if name.starts_with(JJ_CONFLICT_PREFIX) {
+                root.remove(name)?;
+                if let Ok(term) = entry.to_object(&self.repo)?.peel_to_tree() {
+                    terms.push(term);
+                }
             }
         }
-        for path in paths {
-            let Some(text) = jj::file_at(self.workdir(), commit, &path) else {
-                let _ = index.remove_path(Path::new(&path));
+        let clean = self.repo.find_tree(root.write()?)?;
+        // Each term (base or side) is a whole tree, but only the files
+        // where they differ are conflicted: those are what jj is asked
+        // for, one process each, rather than every file in the repository.
+        let mut paths = BTreeSet::new();
+        differing_paths(&self.repo, &terms, "", &mut paths)?;
+        let mut files = Vec::with_capacity(paths.len());
+        for path in &paths {
+            let Some(text) = jj::file_at(self.workdir(), commit, path) else {
+                files.push((path.as_str(), None));
                 continue;
             };
-            let mut entry = index
-                .get_path(Path::new(&path), 0)
-                .unwrap_or_else(|| new_index_entry(&path));
-            entry.id = self.repo.blob(&text)?;
-            entry.file_size = text.len() as u32;
-            index.add(&entry)?;
+            // An executable stays one.
+            let mode = clean
+                .get_path(Path::new(path))
+                .ok()
+                .filter(|e| e.kind() == Some(git2::ObjectType::Blob))
+                .map_or(0o100644, |e| e.filemode());
+            files.push((path.as_str(), Some((self.repo.blob(&text)?, mode))));
         }
-        let id = index.write_tree_to(&self.repo)?;
-        Ok(self.repo.find_tree(id)?)
+        let id = with_files(&self.repo, Some(&clean), &files)?;
+        match id {
+            Some(id) => Ok(self.repo.find_tree(id)?),
+            None => Ok(self.repo.find_tree(self.repo.treebuilder(None)?.write()?)?),
+        }
     }
+}
+
+/// A file to put in a tree: its blob and mode.
+type FileEntry = (git2::Oid, i32);
+
+/// `tree` with each of `files` (paths within it) set to its blob, or gone
+/// where it has none. Only the folders on the way to them are written
+/// again. `None` when nothing is left.
+fn with_files(
+    repo: &Repository,
+    tree: Option<&Tree<'_>>,
+    files: &[(&str, Option<FileEntry>)],
+) -> Result<Option<git2::Oid>> {
+    let mut builder = repo.treebuilder(tree)?;
+    let mut folders: BTreeMap<&str, Vec<(&str, Option<FileEntry>)>> = BTreeMap::new();
+    for &(path, file) in files {
+        if let Some((folder, rest)) = path.split_once('/') {
+            folders.entry(folder).or_default().push((rest, file));
+            continue;
+        }
+        match file {
+            Some((id, mode)) => {
+                builder.insert(path, id, mode)?;
+            }
+            None => {
+                if builder.get(path)?.is_some() {
+                    builder.remove(path)?;
+                }
+            }
+        }
+    }
+    for (folder, files) in folders {
+        let sub = tree
+            .and_then(|t| t.get_name(folder))
+            .filter(|e| e.kind() == Some(git2::ObjectType::Tree))
+            .map(|e| repo.find_tree(e.id()))
+            .transpose()?;
+        match with_files(repo, sub.as_ref(), &files)? {
+            Some(id) => {
+                builder.insert(folder, id, 0o040000)?;
+            }
+            None => {
+                if builder.get(folder)?.is_some() {
+                    builder.remove(folder)?;
+                }
+            }
+        }
+    }
+    if builder.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(builder.write()?))
+}
+
+/// The files under `prefix` that aren't the same in every one of `terms`,
+/// added to `paths`. A folder that is the same tree in all of them isn't
+/// looked into, so this costs what the terms differ by, not their size.
+fn differing_paths(
+    repo: &Repository,
+    terms: &[Tree<'_>],
+    prefix: &str,
+    paths: &mut BTreeSet<String>,
+) -> Result<()> {
+    let names: BTreeSet<Vec<u8>> = terms
+        .iter()
+        .flat_map(|t| t.iter().map(|e| e.name_bytes().to_vec()))
+        .collect();
+    for name in names {
+        let Ok(name) = String::from_utf8(name) else {
+            continue;
+        };
+        let entries: Vec<_> = terms.iter().map(|t| t.get_name(&name)).collect();
+        let key = |e: &Option<git2::TreeEntry<'_>>| e.as_ref().map(|e| (e.id(), e.filemode()));
+        if entries.iter().all(|e| key(e) == key(&entries[0])) {
+            continue;
+        }
+        let path = format!("{prefix}{name}");
+        let subtrees: Vec<_> = entries
+            .iter()
+            .map(|e| {
+                e.as_ref()
+                    .filter(|e| e.kind() == Some(git2::ObjectType::Tree))
+                    .map(|e| repo.find_tree(e.id()))
+                    .transpose()
+            })
+            .collect::<Result<_, _>>()?;
+        if subtrees.iter().all(Option::is_some) {
+            let subtrees: Vec<_> = subtrees.into_iter().flatten().collect();
+            differing_paths(repo, &subtrees, &format!("{path}/"), paths)?;
+            continue;
+        }
+        // A file in some terms, a folder or nothing in others: the file,
+        // and everything in the folders.
+        if entries
+            .iter()
+            .flatten()
+            .any(|e| e.kind() == Some(git2::ObjectType::Blob))
+        {
+            paths.insert(path.clone());
+        }
+        for tree in subtrees.into_iter().flatten() {
+            tree.walk(git2::TreeWalkMode::PreOrder, |dir, e| {
+                if e.kind() == Some(git2::ObjectType::Blob)
+                    && let Ok(file) = e.name()
+                {
+                    paths.insert(format!("{path}/{dir}{file}"));
+                }
+                git2::TreeWalkResult::Ok
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// What a jj change changed between two of its versions.
@@ -885,24 +1031,6 @@ struct Interdiff {
 const JJ_CONFLICT_PREFIX: &str = ".jjconflict-";
 /// The note jj leaves at the top of a conflicted commit's tree in git.
 const JJ_CONFLICT_README: &str = "JJ-CONFLICT-README";
-
-/// An index entry for a regular file at `path`, to fill in.
-fn new_index_entry(path: &str) -> git2::IndexEntry {
-    git2::IndexEntry {
-        ctime: git2::IndexTime::new(0, 0),
-        mtime: git2::IndexTime::new(0, 0),
-        dev: 0,
-        ino: 0,
-        mode: 0o100644,
-        uid: 0,
-        gid: 0,
-        file_size: 0,
-        id: git2::Oid::ZERO_SHA1,
-        flags: path.len().min(0xfff) as u16,
-        flags_extended: 0,
-        path: path.as_bytes().to_vec(),
-    }
-}
 
 /// `path` as the file system resolves it, or as given if it can't.
 fn fs_canonical(path: &Path) -> PathBuf {
@@ -1614,6 +1742,90 @@ mod tests {
             source
                 .describe()
                 .ends_with(" · change sets since the original")
+        );
+    }
+
+    #[test]
+    fn only_the_files_conflict_terms_disagree_on_are_conflicted() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        let term = |files: &[(&str, &str)]| {
+            let files: Vec<_> = files
+                .iter()
+                .map(|&(path, text)| (path, Some((repo.blob(text.as_bytes()).unwrap(), 0o100644))))
+                .collect();
+            let id = with_files(&repo, None, &files).unwrap().unwrap();
+            repo.find_tree(id).unwrap()
+        };
+        let common = [("a/same.rs", "1"), ("b/deep/same.rs", "2"), ("top.rs", "3")];
+        let with = |extra: &[(&'static str, &'static str)]| {
+            let mut files = common.to_vec();
+            files.extend_from_slice(extra);
+            term(&files)
+        };
+        let terms = [
+            with(&[("a/both.rs", "base"), ("x", "file")]),
+            with(&[("a/both.rs", "ours"), ("x/inner.rs", "now a folder")]),
+            with(&[("a/both.rs", "base"), ("x", "file"), ("new.rs", "added")]),
+        ];
+        let mut paths = BTreeSet::new();
+        differing_paths(&repo, &terms, "", &mut paths).unwrap();
+        assert_eq!(
+            paths.into_iter().collect::<Vec<_>>(),
+            ["a/both.rs", "new.rs", "x", "x/inner.rs"]
+        );
+    }
+
+    #[test]
+    fn setting_files_rewrites_only_the_folders_on_their_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        let file = |text: &str, mode| Some((repo.blob(text.as_bytes()).unwrap(), mode));
+        let tree = |id: Option<git2::Oid>| repo.find_tree(id.unwrap()).unwrap();
+        let before = tree(
+            with_files(
+                &repo,
+                None,
+                &[
+                    ("keep/a.rs", file("a", 0o100644)),
+                    ("src/x.rs", file("x", 0o100644)),
+                    ("src/gone/y.rs", file("y", 0o100644)),
+                ],
+            )
+            .unwrap(),
+        );
+        let after = tree(
+            with_files(
+                &repo,
+                Some(&before),
+                &[("src/x.rs", file("x2", 0o100755)), ("src/gone/y.rs", None)],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            after.get_name("keep").unwrap().id(),
+            before.get_name("keep").unwrap().id()
+        );
+        let src = repo.find_tree(after.get_name("src").unwrap().id()).unwrap();
+        let x = src.get_name("x.rs").unwrap();
+        assert_eq!(
+            (Some(x.id()), x.filemode()),
+            (file("x2", 0).map(|f| f.0), 0o100755)
+        );
+        // A folder left empty goes too.
+        assert!(src.get_name("gone").is_none());
+        assert_eq!(
+            with_files(
+                &repo,
+                Some(&before),
+                &[
+                    ("keep/a.rs", None),
+                    ("src/x.rs", None),
+                    ("src/gone/y.rs", None)
+                ]
+            )
+            .unwrap(),
+            None
         );
     }
 

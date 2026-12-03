@@ -161,51 +161,132 @@ impl App {
         }
         fresh.set_viewport(self.viewport_width, self.viewport_height);
 
-        // The diff's cursor back on its file and line, if the diff still
-        // shows them.
-        let here = self.current_row().and_then(|row| {
-            let file = &self.diff.files[row.file()?];
-            let no = match row {
-                Row::Line { file, hunk, line } => {
-                    let l = self.line(file, hunk, line);
-                    l.new_no.or(l.old_no)
-                }
-                Row::Context { no, .. } => Some(no),
-                _ => None,
-            };
-            Some((file.path().to_string(), no))
-        });
-        if let Some((path, no)) = here
-            && let Some(file) = fresh.diff.files.iter().position(|f| f.path() == path)
-        {
-            let at_line = |row: &Row| {
-                row.file() == Some(file)
-                    && no.is_some()
-                    && match *row {
-                        Row::Line { file, hunk, line } => {
-                            let l = fresh.line(file, hunk, line);
-                            l.new_no.or(l.old_no) == no
-                        }
-                        Row::Context { no: n, .. } => Some(n) == no,
-                        _ => false,
-                    }
-            };
-            let in_file = |row: &Row| row.file() == Some(file);
-            let stop = fresh
-                .stops(at_line, |_| false)
-                .first()
-                .or(fresh.stops(in_file, |f| f == file).first())
-                .copied();
-            if let Some((page, row)) = stop {
-                fresh.open_page(page, row);
-                fresh.column = self.column;
-            }
-        }
+        let anchor = self.anchor();
+        fresh.return_to(anchor);
+        fresh.column = self.column;
 
         fresh.file_view = self.file_view.take();
         fresh.message = None;
         fresh.record_originals();
         *self = fresh;
+    }
+}
+
+/// Where the diff's cursor is, in terms that outlast a reload: indices into
+/// the old diff mean nothing in the new one.
+struct Anchor {
+    /// The stack layer it's in, by index and title.
+    layer: Option<(usize, String)>,
+    /// The page, counted from the layer's first in the stack view, else
+    /// from the first.
+    page: usize,
+    cursor: usize,
+    /// How far down the screen the cursor sits.
+    offset: usize,
+    /// The file it's on, and the line or hunk header within it.
+    file: Option<(String, Option<Spot>)>,
+}
+
+/// A row of a file that the new diff can show again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    /// A line of code, by number.
+    Line(u32),
+    /// A hunk's header, by where the hunk starts.
+    Hunk(u32),
+}
+
+impl App {
+    fn spot(&self, row: &Row) -> Option<Spot> {
+        match *row {
+            Row::Line { file, hunk, line } => {
+                let l = self.line(file, hunk, line);
+                l.new_no.or(l.old_no).map(Spot::Line)
+            }
+            Row::Context { no, .. } => Some(Spot::Line(no)),
+            Row::Hunk { file, hunk } => {
+                let h = &self.diff.files[file].hunks[hunk];
+                let start = if h.new_lines > 0 {
+                    h.new_start
+                } else {
+                    h.old_start
+                };
+                Some(Spot::Hunk(start))
+            }
+            _ => None,
+        }
+    }
+
+    fn anchor(&self) -> Anchor {
+        let layer = self.current_layer();
+        let first = match self.view {
+            View::Stack => layer.and_then(|l| self.layer_page(l)).unwrap_or(0),
+            _ => 0,
+        };
+        let file = self.current_row().and_then(|row| {
+            let path = self.diff.files[row.file()?].path().to_string();
+            Some((path, self.spot(&row)))
+        });
+        Anchor {
+            layer: layer.map(|l| (l, self.diff.sections[l].title.clone())),
+            page: self.page.saturating_sub(first),
+            cursor: self.cursor,
+            offset: self.cursor.saturating_sub(self.scroll),
+            file,
+        }
+    }
+
+    /// The cursor back where `anchor` was: on its line in the same layer if
+    /// the diff still shows it, else on its file there, else on the same
+    /// page and row of that layer, as near as the new diff allows.
+    fn return_to(&mut self, anchor: Anchor) {
+        if self.page_count() == 0 {
+            return;
+        }
+        // A layer keeps its title unless its description changed; then
+        // its place in the stack is the best guess.
+        let layer = anchor.layer.and_then(|(index, title)| {
+            let sections = &self.diff.sections;
+            sections
+                .iter()
+                .position(|s| s.title == title)
+                .or((index < sections.len()).then_some(index))
+        });
+        let files = self.layer_files(layer);
+        let file = anchor.file.as_ref().and_then(|(path, _)| {
+            files
+                .clone()
+                .find(|&f| self.diff.files[f].path() == path.as_str())
+        });
+        let spot = anchor.file.and_then(|(_, spot)| spot);
+        let stop = file.and_then(|file| {
+            let at_spot =
+                |row: &Row| row.file() == Some(file) && spot.is_some() && self.spot(row) == spot;
+            let in_file = |row: &Row| row.file() == Some(file);
+            self.stops(at_spot, |_| false)
+                .first()
+                .or(self.stops(in_file, |f| f == file).first())
+                .copied()
+        });
+        let (page, cursor) = stop.unwrap_or_else(|| {
+            let in_layer = match self.view {
+                View::Stack => layer.zip(layer.and_then(|l| self.layer_page(l))),
+                _ => None,
+            };
+            let (first, last) = match in_layer {
+                Some((layer, first)) => {
+                    let count = self.pages()[first..]
+                        .iter()
+                        .take_while(|p| p.place.is_some_and(|p| p.layer == layer))
+                        .count();
+                    (first, first + count - 1)
+                }
+                None => (0, self.page_count() - 1),
+            };
+            ((first + anchor.page).min(last), anchor.cursor)
+        });
+        self.open_page(page, cursor);
+        self.scroll = self.cursor.saturating_sub(anchor.offset);
     }
 }
 
@@ -349,5 +430,78 @@ mod tests {
         assert!(app.file_view.is_none());
         assert_eq!(app.message.as_deref(), Some("a.rs is gone"));
         assert_eq!(app.diff.files.len(), 1);
+    }
+
+    /// Two layers that both touch a.rs.
+    fn stack(second: &[(u32, &str)]) -> Diff {
+        Diff::sectioned(vec![
+            (
+                "one".into(),
+                String::new(),
+                vec![file_at("a.rs", &[(2, "x")]), file_at("b.rs", &[(1, "z")])],
+            ),
+            ("two".into(), String::new(), vec![file_at("a.rs", second)]),
+        ])
+    }
+
+    fn stack_app() -> App {
+        let mut app = App::new(
+            String::new(),
+            stack(&[(2, "x2"), (10, "y")]),
+            Default::default(),
+        );
+        app.set_viewport(80, 20);
+        assert_eq!(app.view, View::Stack);
+        app
+    }
+
+    fn row_at(app: &App, page: usize, want: impl Fn(&App, &Row) -> bool) -> usize {
+        app.page_rows(page)
+            .iter()
+            .position(|r| want(app, r))
+            .unwrap()
+    }
+
+    #[test]
+    fn stays_on_its_line_in_its_layer_when_another_layer_has_the_file() {
+        let mut app = stack_app();
+        let page = app.layer_page(1).unwrap();
+        let row = row_at(&app, page, |app, r| app.spot(r) == Some(Spot::Line(10)));
+        app.open_page(page, row);
+        app.scroll = row - 1;
+
+        app.reload_diff(stack(&[(2, "x2"), (5, "new"), (10, "y")]));
+
+        assert_eq!(app.current_layer(), Some(1));
+        assert_eq!(new_no(&app), Some(10));
+        assert_eq!(app.cursor - app.scroll, 1);
+    }
+
+    #[test]
+    fn stays_on_a_hunk_header() {
+        let mut app = stack_app();
+        let page = app.layer_page(1).unwrap();
+        let row = row_at(&app, page, |app, r| app.spot(r) == Some(Spot::Hunk(10)));
+        app.open_page(page, row);
+
+        app.reload_diff(stack(&[(2, "x2"), (5, "new"), (10, "y")]));
+
+        assert_eq!(app.current_layer(), Some(1));
+        let Some(Row::Hunk { file, hunk }) = app.current_row() else {
+            panic!("not on a hunk header");
+        };
+        assert_eq!(app.diff.files[file].hunks[hunk].new_start, 10);
+    }
+
+    #[test]
+    fn a_layer_header_stays_on_its_layer() {
+        let mut app = stack_app();
+        let page = app.layer_page(1).unwrap();
+        app.open_page(page, 0);
+        assert!(matches!(app.current_row(), Some(Row::Group { .. })));
+
+        app.reload_diff(stack(&[(2, "x2"), (5, "new"), (10, "y")]));
+
+        assert_eq!((app.current_layer(), app.cursor), (Some(1), 0));
     }
 }
