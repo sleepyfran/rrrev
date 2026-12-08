@@ -128,6 +128,12 @@ pub struct App {
     /// Whether a jj stack shows the change sets made to each layer since
     /// its original version, rather than the whole stack.
     pub interdiff: bool,
+    /// Whether the change sets go layer by layer, rather than the latest
+    /// first.
+    pub stack_order: bool,
+    /// The "start over from here?" question for `O`, while it waits for an
+    /// answer.
+    pub confirm_reset: bool,
     /// Goes up when the diff has to be loaded again for the review's sake
     /// (switching `I`, resetting the originals), for the loop to do it.
     pub source_generation: u64,
@@ -221,6 +227,8 @@ impl App {
             help_scroll: None,
             show_removals: true,
             interdiff: false,
+            stack_order: false,
+            confirm_reset: false,
             source_generation: 0,
             switching: None,
             expanded: HashMap::new(),
@@ -292,11 +300,13 @@ impl App {
         if self.dismiss_prompt.is_some()
             || self.language_prompt.is_some()
             || self.ask.confirm_clear
+            || self.confirm_reset
             || self.confirm_quit
         {
             // Answered through `answer_dismiss_copied`,
-            // `answer_enable_language`, `answer_clear_ask` or
-            // `answer_quit`; nothing else gets through.
+            // `answer_enable_language`, `answer_clear_ask`,
+            // `answer_reset_originals` or `answer_quit`; nothing else gets
+            // through.
             return;
         }
         if self.walkthrough.is_some() {
@@ -401,6 +411,8 @@ impl App {
             Action::ResetContext => self.reset_context(),
             Action::ToggleRemovals => self.toggle_removals(),
             Action::ToggleInterdiff => self.toggle_interdiff(),
+            Action::ToggleChangeSetOrder => self.toggle_change_set_order(),
+            Action::ResetOriginals => self.ask_to_reset_originals(),
             Action::Ask => self.start_ask(),
             Action::ToggleAskPanel => self.toggle_ask_panel(),
             Action::ClearAsk => self.ask_to_clear(),

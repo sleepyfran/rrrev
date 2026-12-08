@@ -169,11 +169,21 @@ pub fn file_at(workdir: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
     .ok()
 }
 
+/// A point in time: seconds since the epoch to sort by, and local time to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    pub epoch: i64,
+    /// `12-04 14:14`.
+    pub text: String,
+}
+
 /// One version in jj's evolog of a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     commit: String,
     change: String,
+    /// When the version was made.
+    stamp: Stamp,
     /// The description's first line.
     summary: String,
     /// What the operation that made it was, like `snapshot working copy`.
@@ -184,6 +194,8 @@ struct Entry {
 fn evolution(workdir: &Path, rev: &str) -> Result<Vec<Entry>> {
     let template = concat!(
         r#"commit.commit_id() ++ "\t" ++ commit.change_id() ++ "\t""#,
+        r#" ++ commit.committer().timestamp().local().format("%s") ++ "\t""#,
+        r#" ++ commit.committer().timestamp().local().format("%m-%d %H:%M") ++ "\t""#,
         r#" ++ commit.description().first_line() ++ "\t""#,
         r#" ++ operation.description().first_line() ++ "\n""#,
     );
@@ -194,10 +206,14 @@ fn evolution(workdir: &Path, rev: &str) -> Result<Vec<Entry>> {
     Ok(String::from_utf8_lossy(&out)
         .lines()
         .filter_map(|l| {
-            let mut parts = l.splitn(4, '\t');
+            let mut parts = l.splitn(6, '\t');
             Some(Entry {
                 commit: parts.next()?.to_string(),
                 change: parts.next()?.to_string(),
+                stamp: Stamp {
+                    epoch: parts.next()?.parse().ok()?,
+                    text: parts.next()?.to_string(),
+                },
                 summary: parts.next().unwrap_or("").trim().to_string(),
                 operation: parts.next().unwrap_or("").trim().to_string(),
             })
@@ -213,10 +229,34 @@ pub struct ChangeSet {
     /// What it was: the descriptions of the changes folded in (the
     /// `review: …` steps an agent squashes), or how it was made.
     pub label: String,
+    /// When the version it starts from was made, and when the one it ends
+    /// at was. `None` when the evolog can't say.
+    pub started: Option<Stamp>,
+    pub ended: Option<Stamp>,
+}
+
+impl ChangeSet {
+    /// When it happened: `12-04 13:07→14:14`, or both dates when it
+    /// crosses midnight.
+    pub fn when(&self) -> Option<String> {
+        let (started, ended) = (&self.started.as_ref()?.text, &self.ended.as_ref()?.text);
+        Some(if started == ended {
+            ended.clone()
+        } else if started.split(' ').next() == ended.split(' ').next() {
+            let time = ended.split(' ').nth(1).unwrap_or(ended);
+            format!("{started}→{time}")
+        } else {
+            format!("{started} → {ended}")
+        })
+    }
 }
 
 /// What a change set made by editing the layer itself is called.
 pub const EDITED_IN_PLACE: &str = "edited in place";
+
+/// What a change set made by `jj absorb` is called, when nothing was
+/// folded in by name.
+pub const ABSORBED: &str = "absorbed";
 
 /// The change sets made to `change` since its version `original`, oldest
 /// first, from jj's evolog. `None` when the evolog doesn't go back to
@@ -260,7 +300,14 @@ fn sets_in(evolog: &[Entry], change: &str, original: &str) -> Option<Vec<ChangeS
     for pair in versions.windows(2).rev() {
         let ((to, folded), (from, _)) = (&pair[0], &pair[1]);
         let label = if folded.is_empty() {
-            EDITED_IN_PLACE.to_string()
+            // Each absorb is its own change set: it is one step, made at
+            // once from edits that had no layer of their own, so it
+            // shouldn't disappear into the run of edits around it.
+            if to.operation.starts_with("absorb") {
+                ABSORBED.to_string()
+            } else {
+                EDITED_IN_PLACE.to_string()
+            }
         } else {
             folded.join("; ")
         };
@@ -271,12 +318,15 @@ fn sets_in(evolog: &[Entry], change: &str, original: &str) -> Option<Vec<ChangeS
             && last.label == EDITED_IN_PLACE
         {
             last.to = to.commit.clone();
+            last.ended = Some(to.stamp.clone());
             continue;
         }
         sets.push(ChangeSet {
             from: from.commit.clone(),
             to: to.commit.clone(),
             label,
+            started: Some(from.stamp.clone()),
+            ended: Some(to.stamp.clone()),
         });
     }
     Some(sets)
@@ -286,10 +336,18 @@ fn sets_in(evolog: &[Entry], change: &str, original: &str) -> Option<Vec<ChangeS
 mod tests {
     use super::*;
 
+    fn stamp(epoch: i64, text: &str) -> Stamp {
+        Stamp {
+            epoch,
+            text: text.into(),
+        }
+    }
+
     fn entry(commit: &str, change: &str, summary: &str, operation: &str) -> Entry {
         Entry {
             commit: commit.into(),
             change: change.into(),
+            stamp: stamp(0, "01-01 00:00"),
             summary: summary.into(),
             operation: operation.into(),
         }
@@ -336,6 +394,64 @@ mod tests {
         );
         assert_eq!(sets_in(&evolog, "layer", "v4"), Some(Vec::new()));
         assert_eq!(sets_in(&evolog, "layer", "gone"), None);
+    }
+
+    #[test]
+    fn an_absorb_is_a_change_set_of_its_own() {
+        let evolog = [
+            entry("v4", "layer", "L", "absorb changes into 1 commits"),
+            entry("v3", "layer", "L", "snapshot working copy"),
+            entry("v2", "layer", "L", "snapshot working copy"),
+            entry("v1", "layer", "L", "absorb changes into 4 commits"),
+            entry("v0", "layer", "L", "snapshot working copy"),
+        ];
+        let sets = sets_in(&evolog, "layer", "v0").unwrap();
+        let summary: Vec<_> = sets
+            .iter()
+            .map(|s| (s.from.as_str(), s.to.as_str(), s.label.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("v0", "v1", ABSORBED),
+                ("v1", "v3", EDITED_IN_PLACE),
+                ("v3", "v4", ABSORBED),
+            ]
+        );
+    }
+
+    #[test]
+    fn change_sets_know_when_they_happened() {
+        let at = |mut e: Entry, epoch, text| {
+            e.stamp = stamp(epoch, text);
+            e
+        };
+        let evolog = [
+            at(entry("v3", "layer", "L", "snapshot"), 30, "12-04 14:14"),
+            at(entry("v2", "layer", "L", "snapshot"), 20, "12-04 13:07"),
+            at(entry("v1", "layer", "L", "snapshot"), 10, "12-03 17:02"),
+            at(entry("v0", "layer", "L", "snapshot"), 5, "12-03 16:00"),
+        ];
+        let sets = sets_in(&evolog, "layer", "v0").unwrap();
+        // A run of edits in place is one change set, from the version
+        // before the run to its last.
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].ended.as_ref().unwrap().epoch, 30);
+        assert_eq!(sets[0].when().unwrap(), "12-03 16:00 → 12-04 14:14");
+
+        let same_day = ChangeSet {
+            from: "a".into(),
+            to: "b".into(),
+            label: String::new(),
+            started: Some(stamp(1, "12-04 13:07")),
+            ended: Some(stamp(2, "12-04 14:14")),
+        };
+        assert_eq!(same_day.when().unwrap(), "12-04 13:07→14:14");
+        let none = ChangeSet {
+            started: None,
+            ..same_day
+        };
+        assert_eq!(none.when(), None);
     }
 
     #[test]

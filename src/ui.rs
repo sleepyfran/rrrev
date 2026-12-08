@@ -123,6 +123,8 @@ pub fn render(
         Some(render_dismiss_prompt(frame, frame.area(), app))
     } else if app.ask.confirm_clear {
         Some(render_clear_ask_prompt(frame, frame.area(), app))
+    } else if app.confirm_reset {
+        Some(render_reset_originals_prompt(frame, frame.area(), app))
     } else if app.confirm_quit {
         Some(render_quit_prompt(frame, frame.area(), app))
     } else {
@@ -531,6 +533,42 @@ fn render_clear_ask_prompt(frame: &mut Frame, area: Rect, app: &App) -> Rect {
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(p.red).bold())
         .title(Span::styled(" Clear history ", Style::new().bold()));
+    let inner = block.inner(rect);
+    clear(frame, rect, &p);
+    frame.render_widget(block, rect);
+    frame.render_widget(Paragraph::new(lines), inner);
+    rect
+}
+
+/// After `O`: whether the stack as it is now becomes the original. Says
+/// what that does. Returns where it was drawn.
+fn render_reset_originals_prompt(frame: &mut Frame, area: Rect, app: &App) -> Rect {
+    let p = app.palette;
+    let (changed, total) = app.layers_changed_since_original();
+    let lines = vec![
+        Line::default(),
+        Line::from("  Start over from the stack as it is now?  ").bold(),
+        Line::default(),
+        Line::from("  `I` will list only what changes from here on.  "),
+        Line::from(format!(
+            "  The change sets since the originals ({changed} of {total} layers) drop out of it.  "
+        )),
+        Line::from("  Review marks and comments are kept.  ").dim(),
+        Line::default(),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(" y ", Style::new().fg(p.on_accent).bg(p.red).bold()),
+            Span::raw(" reset   "),
+            Span::styled(" n ", Style::new().fg(p.on_accent).bg(p.muted).bold()),
+            Span::raw(" keep the originals"),
+        ]),
+    ];
+    let width = (lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 2).min(area.width);
+    let rect = centered(area, width, lines.len() as u16 + 3);
+    let block = Block::bordered()
+        .border_type(BorderType::Thick)
+        .border_style(Style::new().fg(p.red).bold())
+        .title(Span::styled(" Reset originals ", Style::new().bold()));
     let inner = block.inner(rect);
     clear(frame, rect, &p);
     frame.render_widget(block, rect);
@@ -2534,6 +2572,7 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
         _ if app.language_prompt.is_some() => " LANGUAGE ",
         _ if app.dismiss_prompt.is_some() => " COPIED ",
         _ if app.ask.confirm_clear => " CLEAR ",
+        _ if app.confirm_reset => " RESET ",
         _ if app.confirm_quit => " QUIT ",
         _ if app.comments_menu.is_some() => " COMMENTS ",
         _ if app.references.is_some() => " REFERENCES ",
@@ -2620,6 +2659,7 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
                 _ if app.dismiss_prompt.is_some()
                     || app.language_prompt.is_some()
                     || app.ask.confirm_clear
+                    || app.confirm_reset
                     || app.confirm_quit =>
                 {
                     " "

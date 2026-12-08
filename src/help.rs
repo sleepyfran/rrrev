@@ -90,9 +90,14 @@ pub const SECTIONS: &[Section] = &[
                 "jj stacks: the change sets made to each layer since rrrev first saw it, or the whole stack again",
             ),
             (
-                ":reset-original",
-                "jj stacks: the stack as it is now is what `I` lists change sets since",
+                "o",
+                "change sets: the latest first (the default), or layer by layer, oldest first within a layer",
             ),
+            (
+                "O",
+                "jj stacks: after asking, the stack as it is now is what `I` lists change sets since",
+            ),
+            (":reset-original", "the same as `O`, without asking"),
         ],
     },
     Section {

@@ -142,6 +142,8 @@ impl KeyHandler {
             (None, KeyCode::Char('T')) => Action::PickTheme,
             (None, KeyCode::Char('-')) => Action::ToggleRemovals,
             (None, KeyCode::Char('I')) => Action::ToggleInterdiff,
+            (None, KeyCode::Char('o')) => Action::ToggleChangeSetOrder,
+            (None, KeyCode::Char('O')) => Action::ResetOriginals,
             _ => return None,
         };
         Some(action)

@@ -94,6 +94,11 @@ pub enum Action {
     /// `I`: in a jj stack, the change sets made to each layer since its
     /// original version, or the whole stack again.
     ToggleInterdiff,
+    /// `o`: in the change sets, the latest first, or layer by layer.
+    ToggleChangeSetOrder,
+    /// `O`: asks before the stack as it is now becomes what `I` lists
+    /// change sets since.
+    ResetOriginals,
     /// `a`: ask the AI about the line, selection or hunk.
     Ask,
     /// `A`: show / hide the ask panel.

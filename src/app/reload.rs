@@ -65,6 +65,7 @@ impl App {
             && self.dismiss_prompt.is_none()
             && self.language_prompt.is_none()
             && !self.ask.confirm_clear
+            && !self.confirm_reset
             && !self.confirm_quit
             && self.references.is_none()
             && self.hover.is_none()
@@ -108,6 +109,7 @@ impl App {
         fresh.focus = self.focus;
         fresh.show_removals = self.show_removals;
         fresh.interdiff = self.interdiff;
+        fresh.stack_order = self.stack_order;
         fresh.source_generation = self.source_generation;
         fresh.switching = self.switching;
         fresh.search = self.search.take();

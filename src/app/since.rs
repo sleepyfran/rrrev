@@ -1,7 +1,8 @@
 //! The change sets made to a jj stack's layers since their original
 //! versions: the versions rrrev first saw them at, kept in the review
 //! state. The whole stack stays the default view; `I` switches to the
-//! change sets, and `:reset-original` starts over from the stack as it is.
+//! change sets, `o` orders them, and `O` (or `:reset-original`) starts
+//! over from the stack as it is.
 
 use super::App;
 
@@ -16,6 +17,45 @@ impl App {
         }
         self.interdiff = !self.interdiff;
         self.source_generation += 1;
+    }
+
+    /// `o`: the change sets latest first, or layer by layer.
+    pub(super) fn toggle_change_set_order(&mut self) {
+        if !self.interdiff {
+            self.message = Some("The order is for the change sets (`I`)".to_string());
+            return;
+        }
+        self.stack_order = !self.stack_order;
+        self.source_generation += 1;
+    }
+
+    /// `O`: asks before the stack as it is now becomes the original.
+    pub(super) fn ask_to_reset_originals(&mut self) {
+        if self.diff.layers.is_empty() {
+            self.message = Some("Originals are for jj stacks (`rrrev jj`)".to_string());
+            return;
+        }
+        self.confirm_reset = true;
+    }
+
+    /// Answers the "start over from here?" question.
+    pub fn answer_reset_originals(&mut self, reset: bool) {
+        self.message = None;
+        if std::mem::take(&mut self.confirm_reset) && reset {
+            self.reset_originals();
+        }
+    }
+
+    /// How many layers differ from their originals, and how many there are.
+    pub fn layers_changed_since_original(&self) -> (usize, usize) {
+        let originals = self.review.originals();
+        let changed = self
+            .diff
+            .layers
+            .iter()
+            .filter(|l| originals.get(&l.change) != Some(&l.version))
+            .count();
+        (changed, self.diff.layers.len())
     }
 
     /// Keeps the version of every layer seen for the first time as its
@@ -99,5 +139,42 @@ mod tests {
         assert_eq!(app.source_generation, 1);
         app.toggle_interdiff();
         assert!(!app.interdiff);
+    }
+
+    #[test]
+    fn the_order_applies_to_the_change_sets() {
+        let mut app = stack(&[("a", "a1")]);
+        app.toggle_change_set_order();
+        assert!(!app.stack_order && app.message.is_some());
+        app.toggle_interdiff();
+        app.toggle_change_set_order();
+        assert!(app.stack_order);
+        assert_eq!(app.source_generation, 2);
+    }
+
+    #[test]
+    fn resetting_asks_what_it_will_do_first() {
+        let mut app = stack(&[("a", "a1"), ("b", "b1")]);
+        app.record_originals();
+        app.diff.layers = vec![layer("a", "a2"), layer("b", "b1")];
+        app.ask_to_reset_originals();
+        assert!(app.confirm_reset);
+        assert_eq!(app.layers_changed_since_original(), (1, 2));
+        // No keeps everything.
+        app.answer_reset_originals(false);
+        assert!(!app.confirm_reset);
+        assert_eq!(app.review.originals()["a"], "a1");
+        // Yes starts over.
+        app.ask_to_reset_originals();
+        app.answer_reset_originals(true);
+        assert_eq!(app.review.originals()["a"], "a2");
+        assert_eq!(app.layers_changed_since_original(), (0, 2));
+    }
+
+    #[test]
+    fn resetting_needs_a_jj_stack() {
+        let mut app = stack(&[]);
+        app.ask_to_reset_originals();
+        assert!(!app.confirm_reset && app.message.is_some());
     }
 }

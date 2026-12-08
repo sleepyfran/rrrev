@@ -46,6 +46,7 @@
 - [x] jj stacks (`rrrev jj`), read through git in a colocated workspace.
 - [ ] jj workspaces that aren't colocated (the ones `jj workspace add` makes): no `.git` to read through.
 - [x] `I` for a jj stack: the change sets made to each layer since rrrev first saw it, from the evolog; `:reset-original` to start over.
+- [x] `I` lists the latest change set first, each titled with when it was made; `o` switches to layer by layer. `O` asks before it starts over from the stack as it is.
 - [ ] Comments made in the `I` view anchor to its hunks, so the stack view doesn't show them (they still export).
 - [ ] Compare with any jj operation (`:since <op>`), e.g. the one an agent reports.
 - [ ] More diff sources behind `DiffSource` (`src/diff/mod.rs`): a diff piped in on stdin (needs keys read from `/dev/tty`).

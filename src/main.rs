@@ -469,6 +469,10 @@ fn run(
                 if let Some(clear) = keymap::confirm_action(key) {
                     app.answer_clear_ask(clear);
                 }
+            } else if app.confirm_reset {
+                if let Some(reset) = keymap::confirm_action(key) {
+                    app.answer_reset_originals(reset);
+                }
             } else if app.confirm_quit {
                 if let Some(quit) = keymap::confirm_action(key) {
                     app.answer_quit(quit);
@@ -890,6 +894,7 @@ fn start_review_load(app: &mut App, source: &GitSource, done: Sender<ReviewLoad>
     let review = JjReview {
         originals: app.review.originals(),
         interdiff: app.interdiff,
+        stack_order: app.stack_order,
         generation: app.source_generation,
     };
     // Shared with the watcher's handle too, so its loads follow along.

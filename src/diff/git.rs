@@ -87,6 +87,9 @@ pub struct GitSource {
 pub struct JjReview {
     pub originals: BTreeMap<String, String>,
     pub interdiff: bool,
+    /// Lists the change sets layer by layer, as in the stack, rather than
+    /// the latest first.
+    pub stack_order: bool,
     /// Goes up with every change, and stamps the diffs loaded with it.
     pub generation: u64,
 }
@@ -525,15 +528,20 @@ impl DiffSource for GitSource {
                         .iter()
                         .filter(|c| !(c.working_copy && c.description.is_empty()))
                         .map(|c| c.short.as_str());
-                    let interdiff = self.jj_review.lock().is_ok_and(|r| r.interdiff);
+                    let (interdiff, stack_order) = self
+                        .jj_review
+                        .lock()
+                        .map_or((false, false), |r| (r.interdiff, r.stack_order));
                     format!(
                         "jj stack {}{}",
                         std::iter::once(changes[0].base.as_str())
                             .chain(layers)
                             .collect::<Vec<_>>()
                             .join(" ← "),
-                        if interdiff {
-                            " · change sets since the original"
+                        if interdiff && stack_order {
+                            " · change sets since the original, by layer"
+                        } else if interdiff {
+                            " · change sets since the original, latest first"
                         } else {
                             ""
                         }
@@ -617,7 +625,7 @@ impl GitSource {
             })
             .collect();
         let mut diff = if review.interdiff {
-            self.load_change_sets(&changes, &review.originals)?
+            self.load_change_sets(&changes, &review.originals, review.stack_order)?
         } else {
             self.load_layers(&changes)?
         };
@@ -681,13 +689,14 @@ impl GitSource {
     }
 
     /// The change sets made to each layer since its original version, one
-    /// section each, oldest first within a layer. A change set that only
-    /// moved the layer onto a new parent has nothing of its own and is
-    /// left out.
+    /// section each: the latest first, or layer by layer, oldest first
+    /// within a layer, with `stack_order`. A change set that only moved the
+    /// layer onto a new parent has nothing of its own and is left out.
     fn load_change_sets(
         &self,
         changes: &[jj::Change],
         originals: &BTreeMap<String, String>,
+        stack_order: bool,
     ) -> Result<Diff> {
         let mut parts = Vec::new();
         let mut all_sources = Vec::new();
@@ -703,6 +712,8 @@ impl GitSource {
                     from: original.clone(),
                     to: change.commit_id.clone(),
                     label: "everything since the original".to_string(),
+                    started: None,
+                    ended: None,
                 }]
             });
             let mut shown = Vec::new();
@@ -724,15 +735,31 @@ impl GitSource {
                 if interdiff.approximate {
                     rationale += " Roughly: replaying the version before onto this one's parent conflicts, so changes underneath may show too.";
                 }
+                let title = match set.when() {
+                    Some(when) => format!("{when} · {} ▸ {}", change.short, set.label),
+                    None => format!("{} ▸ {}", change.short, set.label),
+                };
+                let ended = set.ended.as_ref().map_or(i64::MIN, |s| s.epoch);
+                // The sources go with their files, wherever the sort puts them.
                 parts.push((
-                    format!("{} ▸ {}", change.short, set.label),
-                    rationale,
-                    interdiff.files,
+                    ended,
+                    (title, rationale, interdiff.files),
+                    interdiff.sources,
                 ));
-                all_sources.extend(interdiff.sources);
             }
         }
-        Ok(Diff::sectioned(parts).with_sources(all_sources))
+        if !stack_order {
+            // Reversed first, so that sets made in the same second still
+            // come latest-in-the-stack first.
+            parts.reverse();
+            parts.sort_by_key(|(ended, ..)| std::cmp::Reverse(*ended));
+        }
+        let mut sections = Vec::with_capacity(parts.len());
+        for (_, part, sources) in parts {
+            sections.push(part);
+            all_sources.extend(sources);
+        }
+        Ok(Diff::sectioned(sections).with_sources(all_sources))
     }
 
     /// The tree a jj change is shown against: its first parent's, or none
@@ -1644,6 +1671,20 @@ mod tests {
         );
     }
 
+    /// Every added line is the one the file's source has at its number: the
+    /// sources are paired with the files by position.
+    fn assert_sources_match_files(diff: &Diff) {
+        for (i, file) in diff.files.iter().enumerate() {
+            let source = diff.sources[i].new.as_ref().expect("a source");
+            for line in file.hunks.iter().flat_map(|h| &h.lines) {
+                if line.kind == LineKind::Added {
+                    let no = line.new_no.unwrap() as usize;
+                    assert_eq!(source[no - 1], line.content.trim_end_matches('\n'));
+                }
+            }
+        }
+    }
+
     #[test]
     fn lists_the_change_sets_made_to_each_jj_layer_since_its_original() {
         let dir = tempfile::tempdir().unwrap();
@@ -1714,34 +1755,52 @@ mod tests {
         assert!(stack.sections[0].title.ends_with(" First layer"));
         assert_eq!(added(&stack), ["five", "fifteen", "twenty-five", "b"]);
 
-        source.set_jj_review(JjReview {
+        let review = JjReview {
             originals,
             interdiff: true,
             generation: 7,
-        });
+            ..Default::default()
+        };
+        source.set_jj_review(review.clone());
         let sets = source.load().unwrap();
         assert_eq!(sets.generation, 7);
         let short = id("First", "change_id.shortest(8)");
+        // The latest first, each with when it was made.
         let titles: Vec<_> = sets.sections.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(
-            titles,
-            [
-                format!("{short} ▸ review: line 15 too"),
-                format!("{short} ▸ edited in place"),
-            ]
+        assert_eq!(titles.len(), 2);
+        assert!(titles[0].ends_with(&format!(" · {short} ▸ edited in place")));
+        assert!(titles[1].ends_with(&format!(" · {short} ▸ review: line 15 too")));
+        assert!(
+            titles[0].starts_with(|c: char| c.is_ascii_digit()),
+            "{titles:?}"
         );
         assert!(
-            sets.sections[1]
+            sets.sections[0]
                 .rationale
                 .starts_with("Change set 2 of 2 to ")
         );
         // Each change set shows only what it did; the second layer only
         // moved onto the new first one, so it has none.
-        assert_eq!(added(&sets), ["fifteen", "twenty-five"]);
+        assert_eq!(added(&sets), ["twenty-five", "fifteen"]);
+        assert_sources_match_files(&sets);
         assert!(
             source
                 .describe()
-                .ends_with(" · change sets since the original")
+                .ends_with(" · change sets since the original, latest first")
+        );
+
+        // Layer by layer, oldest first within a layer, when asked.
+        source.set_jj_review(JjReview {
+            stack_order: true,
+            ..review
+        });
+        let by_layer = source.load().unwrap();
+        assert_eq!(added(&by_layer), ["fifteen", "twenty-five"]);
+        assert_sources_match_files(&by_layer);
+        assert!(
+            source
+                .describe()
+                .ends_with(" · change sets since the original, by layer")
         );
     }
 

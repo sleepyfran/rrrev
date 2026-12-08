@@ -73,6 +73,7 @@ impl App {
             || self.help_scroll.is_some()
             || self.dismiss_prompt.is_some()
             || self.ask.confirm_clear
+            || self.confirm_reset
             || self.confirm_quit
             || self.language_prompt.is_some()
             || self.hover.is_some()
