@@ -8,7 +8,9 @@ use ratatui::{
 
 use std::ops::Range;
 
+mod arch;
 mod walkthrough;
+use arch::render_arch;
 use walkthrough::render_walkthrough;
 
 use crate::anim::{Animator, Popup};
@@ -51,7 +53,9 @@ pub fn render(
     app.set_compact(frame.area().width < COMPACT_BELOW);
     render_title(frame, title, app, anim.updated(app.updated));
     anim.glint_title(frame.buffer_mut(), title);
-    if app.walkthrough.is_some() {
+    if app.arch.open {
+        render_arch(frame, main, app);
+    } else if app.walkthrough.is_some() {
         let shown = render_walkthrough(frame, main, app, highlighter);
         app.mark_seen(&shown);
         anim.slide(frame.buffer_mut(), main);
@@ -2568,6 +2572,7 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
         (Mode::Ask { .. }, _) => " ASK ",
         (Mode::VerdictMessage { .. }, _) => " VERDICT ",
         _ if app.show_verdict => " VERDICT ",
+        _ if app.arch.open => " ARCH ",
         _ if app.walkthrough.is_some() => " WALKTHROUGH ",
         _ if app.language_prompt.is_some() => " LANGUAGE ",
         _ if app.dismiss_prompt.is_some() => " COPIED ",
@@ -2586,7 +2591,13 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
         mode
     };
     let mut parts = vec![mode.to_string()];
-    if let Some(deck) = &app.walkthrough {
+    if app.arch.open {
+        if let (Some(arch), Some(m)) = (app.arch.arch(), app.arch.current()) {
+            let module = &arch.modules[m];
+            parts.push(module.path.clone());
+            parts.push(arch.layers[module.layer].name.clone());
+        }
+    } else if let Some(deck) = &app.walkthrough {
         parts.push(format!("slide {}/{}", deck.slide + 1, deck.slides.len()));
         parts.push(deck.current().title.trim().to_string());
     } else if let Some(view) = &app.file_view {
@@ -2663,6 +2674,15 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
                     || app.confirm_quit =>
                 {
                     " "
+                }
+                _ if app.arch.open && app.arch.views().len() > 1 => {
+                    " ? help  Tab next view  Enter focus  o diff  q close "
+                }
+                _ if app.arch.open && app.arch.focus.is_some() => {
+                    " ? help  Enter go there  Backspace back  o diff  q bands "
+                }
+                _ if app.arch.open => {
+                    " ? help  Enter focus  o diff  r reviewed  f filter  q close "
                 }
                 _ if app.walkthrough.is_some() => {
                     " ? help  l next  h previous  r reviewed  Enter go there  q close "

@@ -46,6 +46,7 @@ impl App {
             "walkthrough" | "walk" => self.walkthrough_command(&args),
             "ask" => self.ask_command(&args),
             "comments" => self.open_comments_menu(),
+            "arch" | "architecture" => self.arch_command(&args),
             "verdict" => self.show_verdict = true,
             "reset-original" => self.reset_originals(),
             "theme" | "colorscheme" | "colo" => self.theme_command(&args),

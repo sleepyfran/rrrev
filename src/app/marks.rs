@@ -129,7 +129,7 @@ impl App {
 
     /// Marks or unmarks `hunks`. A file this finishes folds out of the way,
     /// and one it un-finishes unfolds again.
-    fn set_hunks_reviewed(&mut self, hunks: &[(usize, usize)], reviewed: bool) {
+    pub(super) fn set_hunks_reviewed(&mut self, hunks: &[(usize, usize)], reviewed: bool) {
         let files: BTreeSet<usize> = hunks.iter().map(|&(f, _)| f).collect();
         let was_complete: Vec<bool> = files
             .iter()

@@ -118,6 +118,8 @@ pub enum Action {
     ToggleVerdict,
     /// `gw`: the saved walkthrough.
     OpenWalkthrough,
+    /// `ga`: the architecture view.
+    OpenArch,
     /// `T`: the theme picker.
     PickTheme,
     Select,
@@ -186,6 +188,29 @@ pub enum WalkthroughAction {
     Review,
     /// Close it on the code at the top of the slide, in the diff.
     Open,
+    Close,
+}
+
+/// Keys in the architecture view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchAction {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// Into the focus view, or onto the module highlighted in it, or the
+    /// diff of the one in the middle.
+    Enter,
+    /// The highlighted module's changes, in the diff.
+    OpenDiff,
+    ToggleReviewed,
+    /// Which modules the bands show.
+    Filter,
+    /// Back to the module centred before.
+    Back,
+    /// `Tab` / `S-Tab`: the config's next or previous view.
+    NextView,
+    PrevView,
     Close,
 }
 
@@ -269,6 +294,13 @@ pub enum Effect {
     /// `finish_enable_language`.
     EnableLanguage {
         name: String,
+    },
+    /// Read the architecture at both ends of the review in the background,
+    /// then call `finish_arch` with the same `job`. `moves` are the review's
+    /// renames, old path to new.
+    LoadArch {
+        job: u64,
+        moves: std::collections::BTreeMap<String, String>,
     },
 }
 

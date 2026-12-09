@@ -3,6 +3,7 @@
 //! outside world leaves as an [`Effect`] for the main loop.
 
 mod action;
+mod arch;
 mod ask;
 mod column;
 mod command;
@@ -29,7 +30,8 @@ mod walkthrough;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use action::{Action, Effect, GoTo, Spot, VerdictAction, WalkthroughAction};
+pub use action::{Action, ArchAction, Effect, GoTo, Spot, VerdictAction, WalkthroughAction};
+pub use arch::{ArchState, ArchView, Column};
 pub use ask::{Answer, AskPanel};
 pub use column::FindChar;
 pub use comments_menu::{CommentsMenu, DismissCopied};
@@ -175,6 +177,8 @@ pub struct App {
     /// the hover box can sit by the symbol it's about. `None` when it's off
     /// screen.
     pub cursor_cell: Option<(u16, u16)>,
+    /// The architecture view, and whether it's open.
+    pub arch: ArchView,
     /// The "really quit?" question, while it waits for an answer.
     pub confirm_quit: bool,
     pub should_quit: bool,
@@ -248,6 +252,7 @@ impl App {
             references: None,
             hover: None,
             cursor_cell: None,
+            arch: ArchView::default(),
             confirm_quit: false,
             should_quit: false,
         };
@@ -307,6 +312,17 @@ impl App {
             // `answer_enable_language`, `answer_clear_ask`,
             // `answer_reset_originals` or `answer_quit`; nothing else gets
             // through.
+            return;
+        }
+        if self.arch.open {
+            // It has its own keys; the help, the command line and closing
+            // get through.
+            match action {
+                Action::ToggleHelp => self.help_scroll = Some(0),
+                Action::EnterCommand => self.enter_command(),
+                Action::Quit => self.arch.open = false,
+                _ => {}
+            }
             return;
         }
         if self.walkthrough.is_some() {
@@ -423,6 +439,7 @@ impl App {
             Action::ListComments => self.open_comments_menu(),
             Action::ToggleVerdict => self.show_verdict = true,
             Action::OpenWalkthrough => self.open_walkthrough(),
+            Action::OpenArch => self.open_arch(),
             Action::PickTheme => self.open_theme_picker(),
             Action::Select => match self.current_row() {
                 Some(Row::File { .. } | Row::Hunk { .. } | Row::Plumbing { .. }) => {

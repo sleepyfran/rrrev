@@ -603,7 +603,136 @@ impl DiffSource for GitSource {
     }
 }
 
+/// One end of a review: a tree, or the working tree on disk.
+enum End {
+    Tree(Option<git2::Oid>),
+    WorkTree,
+}
+
 impl GitSource {
+    /// The review's two ends: what it starts from and where it ends up,
+    /// across every layer of a stack.
+    fn ends(&self) -> Result<(End, End)> {
+        let tree = |t: Option<Tree<'_>>| End::Tree(t.map(|t| t.id()));
+        let at = |rev: &str| -> Result<End> { Ok(tree(Some(self.tree(rev)?))) };
+        Ok(match &self.spec {
+            DiffSpec::WorkTree | DiffSpec::Staged => (tree(self.head_tree()), End::WorkTree),
+            DiffSpec::RevToWorkTree(rev) => (at(rev)?, End::WorkTree),
+            DiffSpec::Range { from, to } => (at(from)?, at(to)?),
+            DiffSpec::MergeBase { from, to } => (tree(Some(self.merge_base(from, to)?)), at(to)?),
+            DiffSpec::Last(n) => {
+                let head = self.commit("HEAD").context("there are no commits yet")?;
+                (
+                    tree(Self::tree_before(&head, *n)?),
+                    tree(Some(head.tree()?)),
+                )
+            }
+            DiffSpec::Commit(rev) => {
+                let commit = self.commit(rev)?;
+                (
+                    tree(Self::tree_before(&commit, 1)?),
+                    tree(Some(commit.tree()?)),
+                )
+            }
+            DiffSpec::Branch { base } => {
+                (tree(Some(self.merge_base(base, "HEAD")?)), End::WorkTree)
+            }
+            DiffSpec::Stack(stack) => {
+                let first = &stack.layers[0];
+                let base = tree(Some(self.merge_base(&first.base, &first.branch)?));
+                let head = if self.current_branch().as_deref() == Some(stack.top())
+                    && self.has_uncommitted_changes()?
+                {
+                    End::WorkTree
+                } else {
+                    at(stack.top())?
+                };
+                (base, head)
+            }
+            DiffSpec::Jj { revset, .. } => {
+                let changes = jj::changes(self.workdir(), revset)?;
+                let (Some(first), Some(last)) = (changes.first(), changes.last()) else {
+                    bail!("no jj changes in `{revset}`");
+                };
+                let base = tree(self.jj_parent_tree(first)?);
+                let head = if last.working_copy {
+                    End::WorkTree
+                } else {
+                    tree(Some(self.jj_tree(&last.commit_id)?))
+                };
+                (base, head)
+            }
+        })
+    }
+
+    /// Both ends of the review for the architecture view: every path, and
+    /// the text of the files `keep` wants.
+    pub fn arch_snapshots(
+        &self,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> Result<(crate::arch::Snapshot, crate::arch::Snapshot)> {
+        let (base, head) = self.ends()?;
+        Ok((self.snapshot(&base, keep)?, self.snapshot(&head, keep)?))
+    }
+
+    fn snapshot(&self, end: &End, keep: &dyn Fn(&str) -> bool) -> Result<crate::arch::Snapshot> {
+        let mut snapshot = crate::arch::Snapshot::default();
+        match end {
+            End::Tree(None) => {}
+            End::Tree(Some(id)) => {
+                let tree = self.repo.find_tree(*id)?;
+                let mut blobs = Vec::new();
+                tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+                    if entry.kind() == Some(git2::ObjectType::Blob)
+                        && let Ok(name) = entry.name()
+                    {
+                        blobs.push((format!("{dir}{name}"), entry.id()));
+                    }
+                    git2::TreeWalkResult::Ok
+                })?;
+                for (path, id) in blobs {
+                    if keep(&path)
+                        && let Ok(blob) = self.repo.find_blob(id)
+                        && !blob.is_binary()
+                    {
+                        let text = String::from_utf8_lossy(blob.content()).into_owned();
+                        snapshot.files.insert(path.clone(), text);
+                    }
+                    snapshot.all.insert(path);
+                }
+            }
+            End::WorkTree => {
+                let listed = self
+                    .git(&[
+                        "ls-files",
+                        "-z",
+                        "--cached",
+                        "--others",
+                        "--exclude-standard",
+                    ])
+                    .context("cannot list the working tree's files with git")?;
+                for path in listed.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+                    let path = String::from_utf8_lossy(path).into_owned();
+                    let full = self.workdir().join(&path);
+                    // Deleted but still in the index.
+                    if !full.is_file() {
+                        continue;
+                    }
+                    if keep(&path)
+                        && let Ok(bytes) = std::fs::read(&full)
+                        && !bytes.contains(&0)
+                    {
+                        snapshot
+                            .files
+                            .insert(path.clone(), String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                    snapshot.all.insert(path);
+                }
+            }
+        }
+        Ok(snapshot)
+    }
+
     /// Each change `revset` names against its first parent, or, when the
     /// review asks, the change sets made to each since its original
     /// version. The working copy's change is read from disk, as jj hasn't

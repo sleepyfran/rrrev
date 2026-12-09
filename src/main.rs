@@ -1,6 +1,7 @@
 mod anim;
 mod app;
 mod appearance;
+mod arch;
 mod ask;
 mod clipboard;
 mod config;
@@ -123,6 +124,43 @@ enum Mode {
         #[command(subcommand)]
         command: LangCommand,
     },
+    /// The architecture view's config, `.rrrev/arch.toml`: check it, or
+    /// print the skill that has an agent write it.
+    Arch {
+        #[command(subcommand)]
+        command: ArchCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ArchCommand {
+    /// What the config makes of the working tree: each layer's modules,
+    /// the uses between layers, violations and code in no layer.
+    Check,
+    /// Print the skill that teaches an agent to write the config, e.g. to
+    /// save as `~/.claude/skills/rrrev-arch/SKILL.md`.
+    Skill,
+}
+
+/// The agent skill for writing `.rrrev/arch.toml`.
+const ARCH_SKILL: &str = include_str!("../skills/rrrev-arch/SKILL.md");
+
+fn arch_command(command: ArchCommand) -> Result<()> {
+    match command {
+        ArchCommand::Skill => print!("{ARCH_SKILL}"),
+        ArchCommand::Check => {
+            let source = GitSource::discover(".", DiffSpec::WorkTree)?;
+            let Some(project) = arch::Project::load(source.workdir())? else {
+                return Err(anyhow!(
+                    "no {} here; `rrrev arch skill` prints the skill that has an agent write one",
+                    arch::config::PATH
+                ));
+            };
+            let (_, head) = source.arch_snapshots(&|path| project.covers(path))?;
+            print!("{}", arch::report::check(&project, &head));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -180,6 +218,7 @@ fn main() -> Result<()> {
         Some(Mode::Stack) => GitSource::stack(".")?,
         Some(Mode::Jj { revset }) => GitSource::jj(".", revset)?,
         Some(Mode::Lang { command }) => return lang(command),
+        Some(Mode::Arch { command }) => return arch_command(command),
         None => GitSource::discover(".", DiffSpec::from_args(cli.spec.as_deref(), cli.staged))?,
     };
     // Load before entering the alternate screen so errors print normally.
@@ -287,6 +326,9 @@ type AskResult = (u64, Result<String>);
 type ReviewLoad = (u64, Result<(diff::Diff, String, bool)>);
 /// What a grammar build sends back: the language, and whether it worked.
 type BuildResult = (String, Result<()>);
+/// What reading the architecture sends back: its job id, and each view's
+/// architecture, or `None` when the project has no config.
+type ArchResult = (u64, Result<Option<Vec<arch::ViewArch>>>);
 
 /// The AI behind `:organize`, `:walkthrough` and the ask panel.
 struct Ai {
@@ -325,6 +367,7 @@ fn run(
         mpsc::channel();
     let (builds_tx, builds): (Sender<BuildResult>, Receiver<BuildResult>) = mpsc::channel();
     let (reviews_tx, reviews): (Sender<ReviewLoad>, Receiver<ReviewLoad>) = mpsc::channel();
+    let (archs_tx, archs): (Sender<ArchResult>, Receiver<ArchResult>) = mpsc::channel();
     let mut running: Option<Running> = None;
     let mut asking: Option<Running> = None;
     let mut walking: Option<Running> = None;
@@ -441,6 +484,9 @@ fn run(
             }
             app.finish_ask(job, result);
         }
+        while let Ok((job, result)) = archs.try_recv() {
+            app.finish_arch(job, result);
+        }
         while let Ok((name, result)) = builds.try_recv() {
             if result.is_ok() {
                 // What was looked up while it was missing goes, so the
@@ -485,6 +531,13 @@ fn run(
                 // The verdict page has its own keys, but `?` still opens the help.
                 if let Some(action) = keymap::verdict_action(key) {
                     app.verdict_action(action);
+                } else if let Some(action) = keys.handle(key) {
+                    app.update(action);
+                }
+            } else if app.arch.open && app.help_scroll.is_none() {
+                // So does the architecture view.
+                if let Some(action) = keymap::arch_action(key) {
+                    app.arch_action(action);
                 } else if let Some(action) = keys.handle(key) {
                     app.update(action);
                 }
@@ -640,6 +693,19 @@ fn run(
                     app.dismiss_prompt = None;
                 }
             }
+            Some(Effect::LoadArch { job, moves }) => {
+                // Reading every file at both ends takes a moment in a big
+                // project; nobody waits for it on quit.
+                let done = archs_tx.clone();
+                match source.reopen() {
+                    Ok(loader) => {
+                        thread::spawn(move || {
+                            let _ = done.send((job, load_arch(&loader, &moves)));
+                        });
+                    }
+                    Err(e) => app.finish_arch(job, Err(e)),
+                }
+            }
             Some(Effect::EnableLanguage { name }) => {
                 // Fetching and compiling takes a while; the screen carries on.
                 // Nobody waits for it on quit: a build cut short leaves nothing
@@ -668,6 +734,21 @@ fn run(
         run.stop();
     }
     Ok(())
+}
+
+/// The architecture at both ends of the review, each view of it as
+/// `.rrrev/arch.toml` lays it out; `None` when the project has no config.
+fn load_arch(
+    source: &GitSource,
+    moves: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<Vec<arch::ViewArch>>> {
+    let Some(project) = arch::Project::load(source.workdir())? else {
+        return Ok(None);
+    };
+    let (base, head) = source.arch_snapshots(&|path| project.covers(path))?;
+    Ok(Some(arch::ViewArch::compare_all(
+        &project, &base, &head, moves,
+    )))
 }
 
 /// What a request to a language server was for.

@@ -185,6 +185,42 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        title: "Architecture",
+        entries: &[
+            (
+                "ga   :arch",
+                "the review drawn on the project's layers, from `.rrrev/arch.toml`: one band per layer, each module (file) a box, the selected one's uses drawn as lines. `rrrev arch skill` prints the skill that has an agent write the config",
+            ),
+            (
+                "colours",
+                "cyan: what the selection uses · magenta: what uses it · green: a use the review adds · grey: one it removes · red: a use the layers' may_use rules don't allow",
+            ),
+            (
+                "hjkl   arrows",
+                "the next box along the row, or in the row above / below",
+            ),
+            (
+                "f",
+                "show the changed modules and their neighbours, only the changed ones, or every module",
+            ),
+            (
+                "Enter",
+                "focus on the module: what uses it on the left, what it uses on the right; there, h / l / j / k pick one, Enter moves the focus onto it, Backspace or C-o goes back",
+            ),
+            ("o", "the module's changes, in the diff; ga comes back"),
+            ("r", "mark all of the module's changes reviewed, or not"),
+            (
+                "Tab / S-Tab   :arch <view>",
+                "with a [[view]] per app in the config (a backend, a frontend), the next / previous view, or the one named; :arch opens on the view the review changes most, and the tabs at the top show how many modules each one changes",
+            ),
+            ("q / Esc", "out of the focus view, then back to the diff"),
+            (
+                ":arch reload",
+                "read it again, e.g. after editing the config",
+            ),
+        ],
+    },
+    Section {
         title: "Wrapping up",
         entries: &[
             ("S   :verdict", "what you went through, and your verdict"),

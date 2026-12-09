@@ -1,6 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{Action, FindChar, GoTo, VerdictAction, View, WalkthroughAction};
+use crate::app::{Action, ArchAction, FindChar, GoTo, VerdictAction, View, WalkthroughAction};
 use crate::input::InputAction;
 
 /// Turns key presses into actions, handling vim-style counts (`5j`) and
@@ -69,6 +69,7 @@ impl KeyHandler {
             (Some('g'), KeyCode::Char('r')) => Action::References,
             (Some('g'), KeyCode::Char('h')) => Action::Hover,
             (Some('g'), KeyCode::Char('w')) => Action::OpenWalkthrough,
+            (Some('g'), KeyCode::Char('a')) => Action::OpenArch,
             (Some(']'), KeyCode::Char('s')) => Action::NextLayer(n),
             (Some('['), KeyCode::Char('s')) => Action::PrevLayer(n),
             (Some(']'), KeyCode::Char('c')) => Action::NextHunk(n),
@@ -198,6 +199,29 @@ pub fn walkthrough_action(key: KeyEvent) -> Option<WalkthroughAction> {
     })
 }
 
+/// Keys in the architecture view: arrows or hjkl between modules, Enter
+/// in, Backspace back.
+pub fn arch_action(key: KeyEvent) -> Option<ArchAction> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    Some(match key.code {
+        KeyCode::Char('c') if ctrl => ArchAction::Close,
+        KeyCode::Char('o') if ctrl => ArchAction::Back,
+        KeyCode::Esc | KeyCode::Char('q') => ArchAction::Close,
+        KeyCode::Char('h') | KeyCode::Left => ArchAction::Left,
+        KeyCode::Char('l') | KeyCode::Right => ArchAction::Right,
+        KeyCode::Char('k') | KeyCode::Up => ArchAction::Up,
+        KeyCode::Char('j') | KeyCode::Down => ArchAction::Down,
+        KeyCode::Enter => ArchAction::Enter,
+        KeyCode::Char('o') => ArchAction::OpenDiff,
+        KeyCode::Char('r') => ArchAction::ToggleReviewed,
+        KeyCode::Char('f') => ArchAction::Filter,
+        KeyCode::Backspace => ArchAction::Back,
+        KeyCode::Tab => ArchAction::NextView,
+        KeyCode::BackTab => ArchAction::PrevView,
+        _ => return None,
+    })
+}
+
 /// Keys that quit while there's nothing else to do, as while loading.
 pub fn is_quit(key: KeyEvent) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -288,6 +312,7 @@ mod tests {
         assert_eq!(press(&mut h, "gs"), Some(Action::ShowView(View::Stack)));
         assert_eq!(press(&mut h, "gf"), Some(Action::ShowView(View::Files)));
         assert_eq!(press(&mut h, "gc"), Some(Action::ListComments));
+        assert_eq!(press(&mut h, "ga"), Some(Action::OpenArch));
         assert_eq!(press(&mut h, "2]s"), Some(Action::NextLayer(2)));
         assert_eq!(press(&mut h, "[s"), Some(Action::PrevLayer(1)));
         assert_eq!(press(&mut h, "p"), None);
