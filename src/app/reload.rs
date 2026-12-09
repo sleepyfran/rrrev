@@ -67,6 +67,7 @@ impl App {
             && !self.ask.confirm_clear
             && !self.confirm_reset
             && !self.confirm_quit
+            && self.confirm_post.is_none()
             && self.references.is_none()
             && self.hover.is_none()
     }

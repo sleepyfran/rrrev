@@ -35,6 +35,15 @@ pub enum DiffSpec {
     /// `root` is the bottom change's id, which names the saved state: it
     /// stays put as the stack gets rewritten.
     Jj { revset: String, root: String },
+    /// A GitHub pull request, checked out in a worktree: as GitHub shows
+    /// it, the merge base of its `base` commit and `head` vs `head`.
+    PullRequest {
+        number: u64,
+        /// `PR #12 Title (feature → main)`.
+        label: String,
+        base: String,
+        head: String,
+    },
 }
 
 impl DiffSpec {
@@ -428,7 +437,12 @@ impl GitSource {
                 Some(&self.tree(to)?),
                 Some(&mut opts),
             )?,
-            DiffSpec::MergeBase { from, to } => return self.merge_base_diff(from, to, &mut opts),
+            DiffSpec::MergeBase { from, to }
+            | DiffSpec::PullRequest {
+                base: from,
+                head: to,
+                ..
+            } => return self.merge_base_diff(from, to, &mut opts),
             DiffSpec::Last(n) => {
                 let head = self.commit("HEAD").context("there are no commits yet")?;
                 let old = Self::tree_before(&head, *n)?;
@@ -470,6 +484,7 @@ impl GitSource {
             }
             DiffSpec::Stack(stack) => format!("stack-{}-{}", stack.trunk, stack.top()),
             DiffSpec::Jj { root, .. } => format!("jj-{root}"),
+            DiffSpec::PullRequest { number, .. } => format!("pr-{number}"),
         };
         key.chars()
             .map(|c| {
@@ -494,6 +509,7 @@ impl DiffSource for GitSource {
             ),
             DiffSpec::Range { from, to } => format!("{from} → {to}"),
             DiffSpec::MergeBase { from, to } => format!("{from}...{to}"),
+            DiffSpec::PullRequest { label, .. } => label.clone(),
             DiffSpec::Last(1) => format!("last commit: {}", self.commit_label("HEAD")),
             DiffSpec::Last(n) => format!("last {n} commits"),
             DiffSpec::Commit(rev) => format!("commit {}", self.commit_label(rev)),
@@ -595,11 +611,14 @@ impl DiffSource for GitSource {
     }
 
     fn state_file(&self) -> PathBuf {
-        // `.git` itself, or `.git/worktrees/<name>` in a linked worktree.
-        self.repo
-            .path()
-            .join("rrrev")
-            .join(format!("{}.json", self.state_key()))
+        // `.git` itself, or `.git/worktrees/<name>` in a linked worktree;
+        // a pull request's worktree comes and goes, so its review is kept
+        // with the repository's.
+        let dir = match self.spec {
+            DiffSpec::PullRequest { .. } => self.repo.commondir(),
+            _ => self.repo.path(),
+        };
+        dir.join("rrrev").join(format!("{}.json", self.state_key()))
     }
 }
 
@@ -619,7 +638,12 @@ impl GitSource {
             DiffSpec::WorkTree | DiffSpec::Staged => (tree(self.head_tree()), End::WorkTree),
             DiffSpec::RevToWorkTree(rev) => (at(rev)?, End::WorkTree),
             DiffSpec::Range { from, to } => (at(from)?, at(to)?),
-            DiffSpec::MergeBase { from, to } => (tree(Some(self.merge_base(from, to)?)), at(to)?),
+            DiffSpec::MergeBase { from, to }
+            | DiffSpec::PullRequest {
+                base: from,
+                head: to,
+                ..
+            } => (tree(Some(self.merge_base(from, to)?)), at(to)?),
             DiffSpec::Last(n) => {
                 let head = self.commit("HEAD").context("there are no commits yet")?;
                 (

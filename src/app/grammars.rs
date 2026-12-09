@@ -75,6 +75,7 @@ impl App {
             || self.ask.confirm_clear
             || self.confirm_reset
             || self.confirm_quit
+            || self.confirm_post.is_some()
             || self.language_prompt.is_some()
             || self.hover.is_some()
             || self.references.is_some()

@@ -226,7 +226,7 @@ pub const SECTIONS: &[Section] = &[
             ("S   :verdict", "what you went through, and your verdict"),
             (
                 "on the verdict page",
-                "a approve · r request changes · c comment · m message · x clear · e export",
+                "a approve · r request changes · c comment · m message · x clear · e export · p post to the pull request (`rrrev pr`)",
             ),
             (
                 "Y",

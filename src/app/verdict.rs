@@ -127,6 +127,7 @@ impl App {
                     path: None,
                 })
             }
+            VerdictAction::Post => self.ask_to_post(),
             VerdictAction::Close => self.show_verdict = false,
         }
         if let Some(verdict) = self.review.verdict().filter(|_| {
@@ -136,8 +137,13 @@ impl App {
             )
         }) {
             self.message = Some(format!(
-                "{} · e exports it with the comments",
-                verdict.kind.label()
+                "{} · {}",
+                verdict.kind.label(),
+                if self.pull_request.is_some() {
+                    "p posts it to the pull request with the comments"
+                } else {
+                    "e exports it with the comments"
+                }
             ));
         }
     }

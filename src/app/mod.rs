@@ -19,6 +19,7 @@ mod mode;
 mod navigation;
 mod notes;
 mod plan;
+mod post;
 mod reload;
 mod search;
 mod since;
@@ -44,6 +45,7 @@ pub use marks::Progress;
 pub use mode::{AskTarget, CommentTarget, Focus, Mode, View};
 pub use notes::PlacedNote;
 pub use plan::{Job, StackPlace};
+pub use post::PostReview;
 pub use search::find_matches;
 pub use theme::ThemePicker;
 pub use verdict::LineStats;
@@ -181,6 +183,12 @@ pub struct App {
     pub arch: ArchView,
     /// The "really quit?" question, while it waits for an answer.
     pub confirm_quit: bool,
+    /// The pull request under review, for `rrrev pr`.
+    pub pull_request: Option<crate::github::PullRequest>,
+    /// The "post it?" question, with the review it would post.
+    pub confirm_post: Option<PostReview>,
+    /// The comments in the review being posted, while it is.
+    pub posting: Option<Vec<u64>>,
     pub should_quit: bool,
 }
 
@@ -254,6 +262,9 @@ impl App {
             cursor_cell: None,
             arch: ArchView::default(),
             confirm_quit: false,
+            pull_request: None,
+            confirm_post: None,
+            posting: None,
             should_quit: false,
         };
         // Plumbing, generated files and files already reviewed start out of
@@ -307,11 +318,12 @@ impl App {
             || self.ask.confirm_clear
             || self.confirm_reset
             || self.confirm_quit
+            || self.confirm_post.is_some()
         {
             // Answered through `answer_dismiss_copied`,
             // `answer_enable_language`, `answer_clear_ask`,
-            // `answer_reset_originals` or `answer_quit`; nothing else gets
-            // through.
+            // `answer_reset_originals`, `answer_quit` or `answer_post`;
+            // nothing else gets through.
             return;
         }
         if self.arch.open {

@@ -164,6 +164,7 @@ pub fn verdict_action(key: KeyEvent) -> Option<VerdictAction> {
         KeyCode::Char('x') => VerdictAction::Clear,
         KeyCode::Char('Y' | 'y') => VerdictAction::CopyForAgent,
         KeyCode::Char('e') => VerdictAction::Export,
+        KeyCode::Char('p') => VerdictAction::Post,
         _ => return None,
     })
 }

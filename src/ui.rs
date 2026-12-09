@@ -9,8 +9,10 @@ use ratatui::{
 use std::ops::Range;
 
 mod arch;
+mod pr_picker;
 mod walkthrough;
 use arch::render_arch;
+pub use pr_picker::render_pr_picker;
 use walkthrough::render_walkthrough;
 
 use crate::anim::{Animator, Popup};
@@ -131,6 +133,8 @@ pub fn render(
         Some(render_reset_originals_prompt(frame, frame.area(), app))
     } else if app.confirm_quit {
         Some(render_quit_prompt(frame, frame.area(), app))
+    } else if app.confirm_post.is_some() {
+        Some(render_post_prompt(frame, frame.area(), app))
     } else {
         None
     };
@@ -573,6 +577,79 @@ fn render_reset_originals_prompt(frame: &mut Frame, area: Rect, app: &App) -> Re
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(p.red).bold())
         .title(Span::styled(" Reset originals ", Style::new().bold()));
+    let inner = block.inner(rect);
+    clear(frame, rect, &p);
+    frame.render_widget(block, rect);
+    frame.render_widget(Paragraph::new(lines), inner);
+    rect
+}
+
+/// After `p` on the verdict page: whether to post the review to the pull
+/// request, and what it would say. Returns where it was drawn.
+fn render_post_prompt(frame: &mut Frame, area: Rect, app: &App) -> Rect {
+    let p = app.palette;
+    let (Some(prompt), Some(pr)) = (&app.confirm_post, &app.pull_request) else {
+        return Rect::default();
+    };
+    let (placed, loose) = prompt.counts();
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    let (kind, color) = match prompt.review.event {
+        "APPROVE" => ("approve", p.green),
+        "REQUEST_CHANGES" => ("request changes", p.yellow),
+        _ => ("comment", p.blue),
+    };
+    let width = 76.min(area.width.saturating_sub(4)) as usize;
+    let mut lines = vec![
+        Line::default(),
+        Line::from(format!("  Post your review to PR #{}?  ", pr.number)).bold(),
+        Line::from(format!(
+            "  {}  ",
+            truncate_right(&pr.title, width.saturating_sub(4))
+        ))
+        .dim(),
+        Line::default(),
+        Line::from(vec![
+            Span::raw("  It will "),
+            Span::styled(kind, Style::new().fg(color).bold()),
+            Span::raw(match (placed, loose) {
+                (0, 0) => ".  ".to_string(),
+                (0, n) => format!(", with {} in its body.  ", plural(n, "comment")),
+                (1, 0) => ", with your comment on its lines.  ".to_string(),
+                (n, 0) => format!(", with your {n} comments on their lines.  "),
+                (n, m) => format!(
+                    ", with {} on their lines and {m} more in its body.  ",
+                    plural(n, "comment")
+                ),
+            }),
+        ]),
+    ];
+    if !prompt.review.body.is_empty() {
+        let first = prompt.review.body.lines().next().unwrap_or_default();
+        lines.push(
+            Line::from(format!(
+                "  │ {}  ",
+                truncate_right(first, width.saturating_sub(8))
+            ))
+            .dim(),
+        );
+    }
+    lines.extend([
+        Line::from("  Once it's up, they're cleared here; your review marks stay.  ").dim(),
+        Line::default(),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(" y ", Style::new().fg(p.on_accent).bg(color).bold()),
+            Span::raw(" post   "),
+            Span::styled(" n ", Style::new().fg(p.on_accent).bg(p.muted).bold()),
+            Span::raw(" not yet"),
+        ]),
+    ]);
+    let width = (lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 2).min(area.width);
+    let rect = centered(area, width, lines.len() as u16 + 3);
+    let block = Block::bordered()
+        .border_type(BorderType::Thick)
+        .border_style(Style::new().fg(color).bold())
+        .title(Span::styled(" Post to GitHub ", Style::new().bold()));
     let inner = block.inner(rect);
     clear(frame, rect, &p);
     frame.render_widget(block, rect);
@@ -2395,13 +2472,22 @@ fn render_verdict(frame: &mut Frame, area: Rect, app: &App) -> Rect {
         button("a", "Approve", VerdictKind::Approve, p.green),
     ]));
     lines.push(Line::default());
-    for text in wrap_words(
-        &format!(
+    let hand_over = match &app.pull_request {
+        Some(pr) => format!(
+            "p posts the verdict and {} to PR #{} as one review. Or hand {} to an agent: Y copies them as `path:line` and what you wrote.",
+            match comments {
+                1 => "your comment".to_string(),
+                n => format!("your {n} comments"),
+            },
+            pr.number,
+            if comments == 1 { "it" } else { "them" }
+        ),
+        None => format!(
             "Or hand all {} to an agent: Y copies them as `path:line` and what you wrote. e exports them with the verdict.",
             plural(comments, "comment")
         ),
-        inner_width,
-    ) {
+    };
+    for text in wrap_words(&hand_over, inner_width) {
         lines.push(Line::from(text).dim());
     }
 
@@ -2412,9 +2498,11 @@ fn render_verdict(frame: &mut Frame, area: Rect, app: &App) -> Rect {
         .border_style(Style::new().fg(p.cyan).bold())
         .title(Span::styled(" Verdict ", Style::new().bold()))
         .title_bottom(
-            Line::from(
-                " a/r/c verdict · m message · x clear · Y copy for agent · e export · Esc close ",
-            )
+            Line::from(if app.pull_request.is_some() {
+                " a/r/c verdict · m message · x clear · p post to GitHub · Y copy · Esc close "
+            } else {
+                " a/r/c verdict · m message · x clear · Y copy for agent · e export · Esc close "
+            })
             .dim(),
         );
     let inner = block.inner(rect);
@@ -2579,6 +2667,7 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
         _ if app.ask.confirm_clear => " CLEAR ",
         _ if app.confirm_reset => " RESET ",
         _ if app.confirm_quit => " QUIT ",
+        _ if app.confirm_post.is_some() => " POST ",
         _ if app.comments_menu.is_some() => " COMMENTS ",
         _ if app.references.is_some() => " REFERENCES ",
         _ if app.theme_picker.is_some() => " THEME ",
@@ -2671,7 +2760,8 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
                     || app.language_prompt.is_some()
                     || app.ask.confirm_clear
                     || app.confirm_reset
-                    || app.confirm_quit =>
+                    || app.confirm_quit
+                    || app.confirm_post.is_some() =>
                 {
                     " "
                 }

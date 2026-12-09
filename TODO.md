@@ -23,7 +23,8 @@
 - [x] Fold plumbing lines inside a hunk that also changes code, to one `▸ plumbing` row each run.
 - [ ] A structural diff with tree-sitter; today changes come from a word-level diff.
 - [ ] Show the commit messages of the range (the "description").
-- [ ] GitHub mode: the PR queue, CI checks, posting the review and merging. Deliberately out of scope while rrrev is local-only.
+- [x] GitHub mode, the basics: `rrrev pr [number|url|branch]` (or a picker of the open ones) fetches a PR and checks it out in its own worktree (`.git/rrrev/worktrees/pr-N`) for the LSPs; `p` on the verdict page posts the verdict and comments as one review.
+- [ ] GitHub mode, the rest: the PR queue, CI checks, existing review threads, merging, and picking up new pushes without restarting.
 
 ## Polish
 

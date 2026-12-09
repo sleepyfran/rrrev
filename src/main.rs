@@ -7,6 +7,7 @@ mod clipboard;
 mod config;
 mod diff;
 mod export;
+mod github;
 mod help;
 mod highlight;
 mod input;
@@ -15,6 +16,7 @@ mod languages;
 mod lsp;
 mod markdown;
 mod organizer;
+mod pr_picker;
 mod review;
 mod text;
 mod theme;
@@ -119,6 +121,15 @@ enum Mode {
         /// Which changes to review instead, as a jj revset.
         revset: Option<String>,
     },
+    /// Review a GitHub pull request (with `gh`): it's fetched and checked
+    /// out in a worktree of its own, under `.git/rrrev/worktrees`, so the
+    /// language servers can read it and your checkout stays as it is. The
+    /// verdict page posts the review back to it.
+    Pr {
+        /// Its number, URL or branch. Without one, rrrev lists the open
+        /// pull requests to pick from.
+        pr: Option<String>,
+    },
     /// Turn languages' highlighting and outlines on or off, and list them.
     Lang {
         #[command(subcommand)]
@@ -209,6 +220,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     // A broken languages.toml should say so before the screen is taken over.
     languages::Registry::install(languages::Registry::load()?);
+    let mut pull_request = None;
     let source = match cli.command {
         Some(Mode::Last { count }) => GitSource::discover(".", DiffSpec::Last(count))?,
         Some(Mode::Commit { commit }) => GitSource::discover(".", DiffSpec::Commit(commit))?,
@@ -217,6 +229,24 @@ fn main() -> Result<()> {
         Some(Mode::Branch { base }) => GitSource::branch(".", base)?,
         Some(Mode::Stack) => GitSource::stack(".")?,
         Some(Mode::Jj { revset }) => GitSource::jj(".", revset)?,
+        Some(Mode::Pr { pr }) => {
+            let selector = match pr {
+                Some(pr) => pr,
+                None => match pick_pr()? {
+                    Some(number) => number.to_string(),
+                    None => return Ok(()),
+                },
+            };
+            let (pr, worktree) = github::checkout(Path::new("."), &selector)?;
+            let spec = DiffSpec::PullRequest {
+                number: pr.number,
+                label: pr.describe(),
+                base: pr.base.clone(),
+                head: pr.head.clone(),
+            };
+            pull_request = Some(pr);
+            GitSource::discover(worktree, spec)?
+        }
         Some(Mode::Lang { command }) => return lang(command),
         Some(Mode::Arch { command }) => return arch_command(command),
         None => GitSource::discover(".", DiffSpec::from_args(cli.spec.as_deref(), cli.staged))?,
@@ -247,6 +277,7 @@ fn main() -> Result<()> {
     let result = match load_on_screen(&mut terminal, &source, theme.palette(appearance)) {
         Ok(Some((title, diff))) => {
             let mut app = App::new(title, diff, review);
+            app.pull_request = pull_request;
             // The jj layers seen for the first time are as they started.
             app.record_originals();
             app.grammars.status = Some(languages::manage::status);
@@ -277,6 +308,35 @@ fn main() -> Result<()> {
     };
     ratatui::restore();
     result
+}
+
+/// `rrrev pr` with no PR named: lists the open ones and lets the user pick.
+/// `None` if they left without picking.
+fn pick_pr() -> Result<Option<u64>> {
+    eprintln!("Listing the open pull requests…");
+    let prs = github::list(Path::new("."))?;
+    if prs.is_empty() {
+        return Err(anyhow!("there are no open pull requests here"));
+    }
+    let palette = config::theme().palette(Appearance::detect());
+    let mut picker = pr_picker::PrPicker::new(prs);
+    let mut terminal = ratatui::init();
+    let picked = (|| -> Result<Option<u64>> {
+        loop {
+            terminal.draw(|frame| ui::render_pr_picker(frame, &picker, &palette))?;
+            if let Event::Key(key) = event::read()?
+                && key.kind == KeyEventKind::Press
+            {
+                match picker.handle(key) {
+                    Some(pr_picker::Picked::Pr(number)) => return Ok(Some(number)),
+                    Some(pr_picker::Picked::Cancelled) => return Ok(None),
+                    None => {}
+                }
+            }
+        }
+    })();
+    ratatui::restore();
+    picked
 }
 
 /// Loads the diff and its title on a thread of their own, with a spinner
@@ -326,6 +386,8 @@ type AskResult = (u64, Result<String>);
 type ReviewLoad = (u64, Result<(diff::Diff, String, bool)>);
 /// What a grammar build sends back: the language, and whether it worked.
 type BuildResult = (String, Result<()>);
+/// What posting a review to its pull request sends back.
+type PostResult = Result<github::Posted>;
 /// What reading the architecture sends back: its job id, and each view's
 /// architecture, or `None` when the project has no config.
 type ArchResult = (u64, Result<Option<Vec<arch::ViewArch>>>);
@@ -368,6 +430,7 @@ fn run(
     let (builds_tx, builds): (Sender<BuildResult>, Receiver<BuildResult>) = mpsc::channel();
     let (reviews_tx, reviews): (Sender<ReviewLoad>, Receiver<ReviewLoad>) = mpsc::channel();
     let (archs_tx, archs): (Sender<ArchResult>, Receiver<ArchResult>) = mpsc::channel();
+    let (posts_tx, posts): (Sender<PostResult>, Receiver<PostResult>) = mpsc::channel();
     let mut running: Option<Running> = None;
     let mut asking: Option<Running> = None;
     let mut walking: Option<Running> = None;
@@ -487,6 +550,9 @@ fn run(
         while let Ok((job, result)) = archs.try_recv() {
             app.finish_arch(job, result);
         }
+        while let Ok(result) = posts.try_recv() {
+            app.finish_post(result);
+        }
         while let Ok((name, result)) = builds.try_recv() {
             if result.is_ok() {
                 // What was looked up while it was missing goes, so the
@@ -522,6 +588,10 @@ fn run(
             } else if app.confirm_quit {
                 if let Some(quit) = keymap::confirm_action(key) {
                     app.answer_quit(quit);
+                }
+            } else if app.confirm_post.is_some() {
+                if let Some(post) = keymap::confirm_action(key) {
+                    app.answer_post(post);
                 }
             } else if app.is_typing() {
                 if let Some(action) = keymap::input_action(key) {
@@ -705,6 +775,14 @@ fn run(
                     }
                     Err(e) => app.finish_arch(job, Err(e)),
                 }
+            }
+            Some(Effect::PostReview { pr, post }) => {
+                // A request or two to GitHub; the screen carries on. Quitting
+                // doesn't wait for it, and may cut it short before it's sent.
+                let (done, dir) = (posts_tx.clone(), source.workdir().to_path_buf());
+                thread::spawn(move || {
+                    let _ = done.send(github::submit(&dir, &pr, &post.review, &post.export));
+                });
             }
             Some(Effect::EnableLanguage { name }) => {
                 // Fetching and compiling takes a while; the screen carries on.

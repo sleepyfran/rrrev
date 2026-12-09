@@ -32,7 +32,7 @@ impl Format {
 
 /// Review comments in a shape meant for whoever acts on them next, a person
 /// or an AI agent.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Export {
     pub title: String,
     /// The reviewer's verdict, once they've given one.
@@ -41,7 +41,7 @@ pub struct Export {
     pub comments: Vec<ExportedComment>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExportedComment {
     pub path: String,
     pub old_lines: Option<(u32, u32)>,
@@ -167,7 +167,7 @@ fn markdown(export: &Export) -> String {
 }
 
 /// `code` in a `diff` code block, ending in a newline.
-fn fenced_diff(code: &[String]) -> String {
+pub(crate) fn fenced_diff(code: &[String]) -> String {
     // A fence longer than any backtick run in the code can't be closed early.
     let longest_run = code
         .iter()

@@ -166,6 +166,8 @@ pub enum VerdictAction {
     Clear,
     CopyForAgent,
     Export,
+    /// Post the review to the pull request it's of.
+    Post,
     Close,
 }
 
@@ -301,6 +303,12 @@ pub enum Effect {
     LoadArch {
         job: u64,
         moves: std::collections::BTreeMap<String, String>,
+    },
+    /// Post the review to the pull request in the background, then call
+    /// `finish_post`.
+    PostReview {
+        pr: Box<crate::github::PullRequest>,
+        post: Box<super::PostReview>,
     },
 }
 
