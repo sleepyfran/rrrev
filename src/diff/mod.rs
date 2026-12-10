@@ -85,6 +85,24 @@ pub struct Section {
     pub title: String,
     pub rationale: String,
     pub files: Range<usize>,
+    /// Where its changes start and end, when the source knows: a layer's
+    /// do, so it can be read whole on its own. Change sets don't.
+    pub span: Option<Span>,
+}
+
+/// The two ends of some changes, each one a source can read back whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub old: Point,
+    pub new: Point,
+}
+
+/// One end of some changes: a saved tree by its id (`None` for nothing at
+/// all, before the first commit), or the files on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Point {
+    Tree(Option<String>),
+    Disk,
 }
 
 /// A layer as jj knows it: its change, and the version of it (commit) now.
@@ -197,6 +215,14 @@ impl Diff {
             None => (None::<()>, None::<()>).hash(&mut h),
         }
         h.finish()
+    }
+
+    /// Gives each section, in order, its span.
+    pub fn with_spans(mut self, spans: Vec<Span>) -> Self {
+        for (section, span) in self.sections.iter_mut().zip(spans) {
+            section.span = Some(span);
+        }
+        self
     }
 
     pub fn with_sources(self, sources: Vec<Sources>) -> Self {
@@ -423,6 +449,7 @@ impl Diff {
                 title,
                 rationale,
                 files: start..files.len(),
+                span: None,
             });
         }
         Diff {

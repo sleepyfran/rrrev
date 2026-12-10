@@ -219,6 +219,10 @@ pub const SECTIONS: &[Section] = &[
             ),
             ("q / Esc", "out of the focus view, then back to the diff"),
             (
+                ":arch all   :arch layer",
+                "in a stack, the view shows the layer the cursor is in; :arch all shows the whole stack instead, until :arch layer. The title says which",
+            ),
+            (
                 ":arch reload",
                 "read it again, e.g. after editing the config",
             ),

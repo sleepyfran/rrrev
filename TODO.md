@@ -24,6 +24,7 @@
 - [ ] A structural diff with tree-sitter; today changes come from a word-level diff.
 - [ ] Show the commit messages of the range (the "description").
 - [x] GitHub mode, the basics: `rrrev pr [number|url|branch]` (or a picker of the open ones) fetches a PR and checks it out in its own worktree (`.git/rrrev/worktrees/pr-N`) for the LSPs; `p` on the verdict page posts the verdict and comments as one review.
+- [x] In a stack, `ga` / `:arch` shows the layer the cursor is in; `:arch all` shows the whole stack and `:arch layer` goes back.
 - [ ] GitHub mode, the rest: the PR queue, CI checks, existing review threads, merging, and picking up new pushes without restarting.
 
 ## Polish
@@ -48,6 +49,7 @@
 - [ ] jj workspaces that aren't colocated (the ones `jj workspace add` makes): no `.git` to read through.
 - [x] `I` for a jj stack: the change sets made to each layer since rrrev first saw it, from the evolog; `:reset-original` to start over.
 - [x] `I` lists the latest change set first, each titled with when it was made; `o` switches to layer by layer. `O` asks before it starts over from the stack as it is.
+- [ ] In the `I` view, `:arch` can't draw one change set on its own, so it shows the whole stack.
 - [ ] Comments made in the `I` view anchor to its hunks, so the stack view doesn't show them (they still export).
 - [ ] Compare with any jj operation (`:since <op>`), e.g. the one an agent reports.
 - [ ] More diff sources behind `DiffSource` (`src/diff/mod.rs`): a diff piped in on stdin (needs keys read from `/dev/tty`).

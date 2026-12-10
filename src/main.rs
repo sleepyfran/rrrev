@@ -167,7 +167,7 @@ fn arch_command(command: ArchCommand) -> Result<()> {
                     arch::config::PATH
                 ));
             };
-            let (_, head) = source.arch_snapshots(&|path| project.covers(path))?;
+            let (_, head) = source.arch_snapshots(None, &|path| project.covers(path))?;
             print!("{}", arch::report::check(&project, &head));
         }
     }
@@ -787,14 +787,14 @@ fn run(
                     app.dismiss_prompt = None;
                 }
             }
-            Some(Effect::LoadArch { job, moves }) => {
+            Some(Effect::LoadArch { job, moves, span }) => {
                 // Reading every file at both ends takes a moment in a big
                 // project; nobody waits for it on quit.
                 let done = archs_tx.clone();
                 match source.reopen() {
                     Ok(loader) => {
                         thread::spawn(move || {
-                            let _ = done.send((job, load_arch(&loader, &moves)));
+                            let _ = done.send((job, load_arch(&loader, span.as_ref(), &moves)));
                         });
                     }
                     Err(e) => app.finish_arch(job, Err(e)),
@@ -838,16 +838,18 @@ fn run(
     Ok(())
 }
 
-/// The architecture at both ends of the review, each view of it as
-/// `.rrrev/arch.toml` lays it out; `None` when the project has no config.
+/// The architecture at both ends of `span`, or of the whole review without
+/// one, each view of it as `.rrrev/arch.toml` lays it out; `None` when the
+/// project has no config.
 fn load_arch(
     source: &GitSource,
+    span: Option<&diff::Span>,
     moves: &std::collections::BTreeMap<String, String>,
 ) -> Result<Option<Vec<arch::ViewArch>>> {
     let Some(project) = arch::Project::load(source.workdir())? else {
         return Ok(None);
     };
-    let (base, head) = source.arch_snapshots(&|path| project.covers(path))?;
+    let (base, head) = source.arch_snapshots(span, &|path| project.covers(path))?;
     Ok(Some(arch::ViewArch::compare_all(
         &project, &base, &head, moves,
     )))

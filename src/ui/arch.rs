@@ -43,7 +43,11 @@ pub(super) fn render_arch(frame: &mut Frame, area: Rect, app: &mut App) {
             p.fg,
         )),
     };
-    let title = Span::styled(" Architecture ", Style::new().fg(p.magenta).bold());
+    let title = match app.arch_scope_label() {
+        Some(scope) => format!(" Architecture · {scope} "),
+        None => " Architecture ".to_string(),
+    };
+    let title = Span::styled(title, Style::new().fg(p.magenta).bold());
     if let Some((text, color)) = message {
         let block = Block::new()
             .borders(Borders::ALL)
@@ -1080,7 +1084,7 @@ mod demo {
         let project = crate::arch::Project::load(source.workdir())
             .unwrap()
             .unwrap();
-        let (base, head) = source.arch_snapshots(&|p| project.covers(p)).unwrap();
+        let (base, head) = source.arch_snapshots(None, &|p| project.covers(p)).unwrap();
         let job = match app.arch.state {
             crate::app::ArchState::Loading { job, .. } => job,
             _ => panic!(),

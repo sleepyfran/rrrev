@@ -80,6 +80,11 @@ pub struct ArchView {
     pub scroll: u16,
     /// The diff it was read for, to read it again once that changes.
     pub fingerprint: u64,
+    /// Whether it shows the whole stack rather than the layer the cursor
+    /// is in (`:arch all`, and `:arch layer` back).
+    pub whole: bool,
+    /// The layer it was read for, by section; `None` for the whole review.
+    pub layer: Option<usize>,
     /// The job that read what's shown, so answers about an older read are
     /// dropped.
     pub job: u64,
@@ -231,7 +236,8 @@ impl App {
     /// it hasn't been, or the diff has changed since.
     pub(super) fn open_arch(&mut self) {
         self.arch.open = true;
-        let fresh = self.arch.fingerprint == self.diff.fingerprint();
+        let fresh = self.arch.fingerprint == self.diff.fingerprint()
+            && self.arch.layer == self.arch_scope();
         match self.arch.state {
             ArchState::Loading { .. } => {}
             ArchState::Ready(_) | ArchState::Missing if fresh => {}
@@ -248,26 +254,79 @@ impl App {
             since: Instant::now(),
         };
         self.arch.fingerprint = self.diff.fingerprint();
+        self.arch.layer = self.arch_scope();
         self.arch.bands = None;
-        let moves: BTreeMap<String, String> = self
-            .diff
-            .files
+        let moves: BTreeMap<String, String> = self.diff.files[self.arch_files()]
             .iter()
             .filter_map(|f| match (&f.old_path, &f.new_path) {
                 (Some(old), Some(new)) if old != new => Some((old.clone(), new.clone())),
                 _ => None,
             })
             .collect();
-        self.effect = Some(Effect::LoadArch { job, moves });
+        let span = self
+            .arch
+            .layer
+            .and_then(|l| self.diff.sections[l].span.clone());
+        self.effect = Some(Effect::LoadArch { job, moves, span });
     }
 
-    /// `:arch [reload | <view>]`.
+    /// The layer the view is about: the one the cursor is in, unless it
+    /// was asked for the whole stack or the section isn't a layer that can
+    /// be read on its own, like a change set.
+    fn arch_scope(&self) -> Option<usize> {
+        if self.arch.whole {
+            return None;
+        }
+        let layer = self.current_layer()?;
+        self.diff.sections.get(layer)?.span.as_ref()?;
+        Some(layer)
+    }
+
+    /// The diff's files the view covers: its layer's, or all of them.
+    fn arch_files(&self) -> std::ops::Range<usize> {
+        let count = self.diff.files.len();
+        match self.arch.layer.and_then(|l| self.diff.sections.get(l)) {
+            Some(s) => s.files.start.min(count)..s.files.end.min(count),
+            None => 0..count,
+        }
+    }
+
+    /// What the view covers, for its title: `layer 2 of 3`, or `whole
+    /// stack`; nothing for a review without layers.
+    pub fn arch_scope_label(&self) -> Option<String> {
+        if !self.is_stack() {
+            return None;
+        }
+        Some(match self.arch.layer {
+            Some(l) => format!("layer {} of {}", l + 1, self.diff.sections.len()),
+            None => "whole stack".to_string(),
+        })
+    }
+
+    /// `:arch [reload | all | layer | <view>]`.
     pub(super) fn arch_command(&mut self, args: &[&str]) {
         match args {
             [] => self.open_arch(),
             ["reload"] => {
                 self.arch.open = true;
                 self.load_arch();
+            }
+            ["all"] => {
+                self.arch.whole = true;
+                self.open_arch();
+            }
+            ["layer"] if !self.is_stack() => {
+                self.message = Some("error: this review has no layers".to_string());
+            }
+            ["layer"] => {
+                self.arch.whole = false;
+                self.open_arch();
+                if self.arch.layer.is_none() {
+                    self.message = Some(
+                        "Change sets can't be drawn one by one; showing the whole stack"
+                            .to_string(),
+                    );
+                }
             }
             [name] => {
                 self.open_arch();
@@ -277,7 +336,10 @@ impl App {
                     self.show_arch_view(name);
                 }
             }
-            _ => self.message = Some("error: usage: :arch [reload | <view>]".to_string()),
+            _ => {
+                self.message =
+                    Some("error: usage: :arch [reload | all | layer | <view>]".to_string())
+            }
         }
     }
 
@@ -656,13 +718,14 @@ impl App {
         }
     }
 
-    /// The diff's files that are `module`, in every layer of a stack.
+    /// The diff's files that are `module`: in the view's layer, or in
+    /// every layer when it shows the whole stack.
     pub fn module_files(&self, module: usize) -> Vec<usize> {
         let Some(arch) = self.arch.arch() else {
             return Vec::new();
         };
         let m = &arch.modules[module];
-        (0..self.diff.files.len())
+        self.arch_files()
             .filter(|&f| {
                 let file = &self.diff.files[f];
                 let path = Some(m.path.as_str());
@@ -1159,5 +1222,117 @@ mod tests {
             app.message.as_deref(),
             Some("error: no view `docs`; there's server, client")
         );
+    }
+
+    /// A stack of two layers: the first changes `src/a.py`; the second
+    /// changes it again and moves `src/old.py` to `src/b.py`.
+    fn stacked_app_with_arch() -> App {
+        use crate::diff::{Diff, Point, Span};
+        let mut moved = file("src/b.py", &[1]);
+        moved.old_path = Some("src/old.py".into());
+        let span = |old: &str, new: &str| Span {
+            old: Point::Tree(Some(old.into())),
+            new: Point::Tree(Some(new.into())),
+        };
+        let diff = Diff::sectioned(vec![
+            ("one".into(), String::new(), vec![file("src/a.py", &[1])]),
+            (
+                "two".into(),
+                String::new(),
+                vec![file("src/a.py", &[1]), moved],
+            ),
+        ])
+        .with_spans(vec![span("t0", "t1"), span("t1", "t2")]);
+        App::new(String::new(), diff, crate::review::ReviewState::default())
+    }
+
+    /// Takes the load `app` asked for, answering it with `src/a.py` and
+    /// `src/b.py`; gives back the span it asked for and its moves.
+    fn answer_load(app: &mut App) -> (Option<crate::diff::Span>, BTreeMap<String, String>) {
+        let Some(Effect::LoadArch { job, moves, span }) = app.effect.take() else {
+            panic!("no load");
+        };
+        let config =
+            Config::parse("[[layer]]\nname='App'\nposition=1\npaths=['src/**']\n").unwrap();
+        let files: BTreeMap<String, String> = [("src/a.py", ""), ("src/b.py", "")]
+            .iter()
+            .map(|(p, t)| (p.to_string(), t.to_string()))
+            .collect();
+        let snapshot = Snapshot {
+            all: files.keys().cloned().collect(),
+            files,
+        };
+        let arch = Arch::compare(&config, &Snapshot::default(), &snapshot, &BTreeMap::new());
+        let views = vec![ViewArch {
+            name: String::new(),
+            arch,
+        }];
+        app.finish_arch(job, Ok(Some(views)));
+        (span, moves)
+    }
+
+    fn files_of(app: &App, path: &str) -> Vec<usize> {
+        let arch = app.arch.arch().unwrap();
+        let module = arch.modules.iter().position(|m| m.path == path).unwrap();
+        app.module_files(module)
+    }
+
+    #[test]
+    fn a_stack_shows_the_layer_the_cursor_is_in_or_all_of_it() {
+        let mut app = stacked_app_with_arch();
+        app.update(super::super::Action::OpenArch);
+        let (span, moves) = answer_load(&mut app);
+        assert_eq!(span, app.diff.sections[0].span);
+        assert!(moves.is_empty());
+        assert_eq!(app.arch_scope_label().as_deref(), Some("layer 1 of 2"));
+        assert_eq!(files_of(&app, "src/a.py"), [0]);
+
+        // Another layer reads it again, for that layer.
+        app.arch_action(ArchAction::Close);
+        app.update(super::super::Action::NextLayer(1));
+        app.update(super::super::Action::OpenArch);
+        let (span, moves) = answer_load(&mut app);
+        assert_eq!(span, app.diff.sections[1].span);
+        assert_eq!(
+            moves.into_iter().collect::<Vec<_>>(),
+            [("src/old.py".to_string(), "src/b.py".to_string())]
+        );
+        assert_eq!(app.arch_scope_label().as_deref(), Some("layer 2 of 2"));
+        assert_eq!(files_of(&app, "src/a.py"), [1]);
+
+        // The same layer again needs no reading.
+        app.arch_action(ArchAction::Close);
+        app.update(super::super::Action::OpenArch);
+        assert!(app.effect.is_none());
+
+        command(&mut app, "arch all");
+        let (span, moves) = answer_load(&mut app);
+        assert_eq!(span, None);
+        assert_eq!(moves.len(), 1);
+        assert_eq!(app.arch_scope_label().as_deref(), Some("whole stack"));
+        assert_eq!(files_of(&app, "src/a.py"), [0, 1]);
+
+        // It stays on the whole stack until asked back.
+        app.arch_action(ArchAction::Close);
+        app.update(super::super::Action::NextLayer(1));
+        app.update(super::super::Action::OpenArch);
+        assert!(app.effect.is_none());
+        command(&mut app, "arch layer");
+        let (span, _) = answer_load(&mut app);
+        assert_eq!(span, app.diff.sections[1].span);
+    }
+
+    #[test]
+    fn arch_layer_needs_a_stack() {
+        let mut app = app_with(vec![file("src/a.py", &[1])]);
+        command(&mut app, "arch layer");
+        assert_eq!(
+            app.message.as_deref(),
+            Some("error: this review has no layers")
+        );
+        app.update(super::super::Action::OpenArch);
+        let (span, _) = answer_load(&mut app);
+        assert_eq!(span, None);
+        assert_eq!(app.arch_scope_label(), None);
     }
 }

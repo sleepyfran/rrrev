@@ -299,12 +299,13 @@ pub enum Effect {
     EnableLanguage {
         name: String,
     },
-    /// Read the architecture at both ends of the review in the background,
-    /// then call `finish_arch` with the same `job`. `moves` are the review's
-    /// renames, old path to new.
+    /// Read the architecture at both ends of `span`, or of the whole review
+    /// without one, in the background, then call `finish_arch` with the
+    /// same `job`. `moves` are the renames in it, old path to new.
     LoadArch {
         job: u64,
         moves: std::collections::BTreeMap<String, String>,
+        span: Option<crate::diff::Span>,
     },
     /// Post the review to the pull request in the background, then call
     /// `finish_post`.

@@ -7,7 +7,10 @@ use git2::{Commit, Delta, DiffOptions, Patch, Repository, Tree};
 
 use super::jj;
 use super::stack::Stack;
-use super::{Diff, DiffLine, DiffSource, FileDiff, FileStatus, Hunk, LineKind, Revision, Sources};
+use super::{
+    Diff, DiffLine, DiffSource, FileDiff, FileStatus, Hunk, LineKind, Point, Revision, Sources,
+    Span,
+};
 
 /// Which two snapshots of the repository to compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -580,6 +583,7 @@ impl DiffSource for GitSource {
         let current = self.current_branch();
         let mut parts = Vec::with_capacity(count);
         let mut all_sources = Vec::new();
+        let mut spans = Vec::with_capacity(count);
         for (i, layer) in stack.layers.iter().enumerate() {
             let mut rationale = format!(
                 "Layer {} of {count}: {} → {}.",
@@ -587,17 +591,25 @@ impl DiffSource for GitSource {
                 layer.base,
                 layer.branch
             );
+            let base = self.merge_base(&layer.base, &layer.branch)?;
             // The checked-out layer includes what isn't committed yet, so the
             // review covers everything the stack will carry.
             let diff = if current.as_deref() == Some(layer.branch.as_str())
                 && self.has_uncommitted_changes()?
             {
                 rationale += " Includes uncommitted changes.";
-                let base = self.merge_base(&layer.base, &layer.branch)?;
+                spans.push(Span {
+                    old: point(Some(&base)),
+                    new: Point::Disk,
+                });
                 let mut diff = self.workdir_diff(Some(&base))?;
                 diff.find_similar(None)?;
                 diff
             } else {
+                spans.push(Span {
+                    old: point(Some(&base)),
+                    new: point(Some(&self.tree(&layer.branch)?)),
+                });
                 self.merge_base_diff(&layer.base, &layer.branch, &mut DiffOptions::new())?
             };
             if layer.needs_rebase {
@@ -607,7 +619,9 @@ impl DiffSource for GitSource {
             all_sources.extend(sources);
             parts.push((layer.title(), rationale, files));
         }
-        Ok(Diff::sectioned(parts).with_sources(all_sources))
+        Ok(Diff::sectioned(parts)
+            .with_spans(spans)
+            .with_sources(all_sources))
     }
 
     fn state_file(&self) -> PathBuf {
@@ -622,21 +636,20 @@ impl DiffSource for GitSource {
     }
 }
 
-/// One end of a review: a tree, or the working tree on disk.
-enum End {
-    Tree(Option<git2::Oid>),
-    WorkTree,
+/// A tree as one end of a review.
+fn point(tree: Option<&Tree<'_>>) -> Point {
+    Point::Tree(tree.map(|t| t.id().to_string()))
 }
 
 impl GitSource {
     /// The review's two ends: what it starts from and where it ends up,
     /// across every layer of a stack.
-    fn ends(&self) -> Result<(End, End)> {
-        let tree = |t: Option<Tree<'_>>| End::Tree(t.map(|t| t.id()));
-        let at = |rev: &str| -> Result<End> { Ok(tree(Some(self.tree(rev)?))) };
+    fn ends(&self) -> Result<(Point, Point)> {
+        let tree = |t: Option<Tree<'_>>| point(t.as_ref());
+        let at = |rev: &str| -> Result<Point> { Ok(tree(Some(self.tree(rev)?))) };
         Ok(match &self.spec {
-            DiffSpec::WorkTree | DiffSpec::Staged => (tree(self.head_tree()), End::WorkTree),
-            DiffSpec::RevToWorkTree(rev) => (at(rev)?, End::WorkTree),
+            DiffSpec::WorkTree | DiffSpec::Staged => (tree(self.head_tree()), Point::Disk),
+            DiffSpec::RevToWorkTree(rev) => (at(rev)?, Point::Disk),
             DiffSpec::Range { from, to } => (at(from)?, at(to)?),
             DiffSpec::MergeBase { from, to }
             | DiffSpec::PullRequest {
@@ -658,16 +671,14 @@ impl GitSource {
                     tree(Some(commit.tree()?)),
                 )
             }
-            DiffSpec::Branch { base } => {
-                (tree(Some(self.merge_base(base, "HEAD")?)), End::WorkTree)
-            }
+            DiffSpec::Branch { base } => (tree(Some(self.merge_base(base, "HEAD")?)), Point::Disk),
             DiffSpec::Stack(stack) => {
                 let first = &stack.layers[0];
                 let base = tree(Some(self.merge_base(&first.base, &first.branch)?));
                 let head = if self.current_branch().as_deref() == Some(stack.top())
                     && self.has_uncommitted_changes()?
                 {
-                    End::WorkTree
+                    Point::Disk
                 } else {
                     at(stack.top())?
                 };
@@ -680,7 +691,7 @@ impl GitSource {
                 };
                 let base = tree(self.jj_parent_tree(first)?);
                 let head = if last.working_copy {
-                    End::WorkTree
+                    Point::Disk
                 } else {
                     tree(Some(self.jj_tree(&last.commit_id)?))
                 };
@@ -689,22 +700,27 @@ impl GitSource {
         })
     }
 
-    /// Both ends of the review for the architecture view: every path, and
-    /// the text of the files `keep` wants.
+    /// Both ends of `span`, or of the whole review without one, for the
+    /// architecture view: every path, and the text of the files `keep`
+    /// wants.
     pub fn arch_snapshots(
         &self,
+        span: Option<&Span>,
         keep: &dyn Fn(&str) -> bool,
     ) -> Result<(crate::arch::Snapshot, crate::arch::Snapshot)> {
-        let (base, head) = self.ends()?;
+        let (base, head) = match span {
+            Some(span) => (span.old.clone(), span.new.clone()),
+            None => self.ends()?,
+        };
         Ok((self.snapshot(&base, keep)?, self.snapshot(&head, keep)?))
     }
 
-    fn snapshot(&self, end: &End, keep: &dyn Fn(&str) -> bool) -> Result<crate::arch::Snapshot> {
+    fn snapshot(&self, end: &Point, keep: &dyn Fn(&str) -> bool) -> Result<crate::arch::Snapshot> {
         let mut snapshot = crate::arch::Snapshot::default();
         match end {
-            End::Tree(None) => {}
-            End::Tree(Some(id)) => {
-                let tree = self.repo.find_tree(*id)?;
+            Point::Tree(None) => {}
+            Point::Tree(Some(id)) => {
+                let tree = self.repo.find_tree(git2::Oid::from_str(id)?)?;
                 let mut blobs = Vec::new();
                 tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
                     if entry.kind() == Some(git2::ObjectType::Blob)
@@ -725,7 +741,7 @@ impl GitSource {
                     snapshot.all.insert(path);
                 }
             }
-            End::WorkTree => {
+            Point::Disk => {
                 let listed = self
                     .git(&[
                         "ls-files",
@@ -790,18 +806,20 @@ impl GitSource {
     /// The stack, one section per change against its first parent.
     fn load_layers(&self, changes: &[jj::Change]) -> Result<Diff> {
         let mut layers = Vec::new();
+        let mut spans = Vec::new();
         let mut all_sources = Vec::new();
         for change in changes {
             let old = self.jj_parent_tree(change)?;
-            let mut diff = if change.working_copy {
-                self.workdir_diff(old.as_ref())?
+            let (mut diff, new) = if change.working_copy {
+                (self.workdir_diff(old.as_ref())?, Point::Disk)
             } else {
                 let new = self.jj_tree(&change.commit_id)?;
-                self.repo.diff_tree_to_tree(
+                let diff = self.repo.diff_tree_to_tree(
                     old.as_ref(),
                     Some(&new),
                     Some(&mut DiffOptions::new()),
-                )?
+                )?;
+                (diff, point(Some(&new)))
             };
             diff.find_similar(None)?;
             let (files, sources) = read_files(&self.repo, &diff)?;
@@ -810,6 +828,10 @@ impl GitSource {
                 continue;
             }
             all_sources.extend(sources);
+            spans.push(Span {
+                old: point(old.as_ref()),
+                new,
+            });
             layers.push((change, files));
         }
         let count = layers.len();
@@ -838,7 +860,9 @@ impl GitSource {
                 (change.title(), rationale, files)
             })
             .collect();
-        Ok(Diff::sectioned(parts).with_sources(all_sources))
+        Ok(Diff::sectioned(parts)
+            .with_spans(spans)
+            .with_sources(all_sources))
     }
 
     /// The change sets made to each layer since its original version, one
@@ -1581,6 +1605,19 @@ mod tests {
         };
         assert_eq!(added(0), ["two"]);
         assert_eq!(added(1), ["three"]);
+        // The architecture view can read one layer on its own.
+        let all = |_: &str| true;
+        let (base, head) = source
+            .arch_snapshots(diff.sections[0].span.as_ref(), &all)
+            .unwrap();
+        assert_eq!(base.files["a.txt"], "one\n");
+        assert_eq!(head.files["a.txt"], "one\ntwo\n");
+        assert!(!head.all.contains("b.txt"));
+        let (base, head) = source
+            .arch_snapshots(diff.sections[1].span.as_ref(), &all)
+            .unwrap();
+        assert_eq!(base.files["a.txt"], "one\ntwo\n");
+        assert!(head.all.contains("b.txt"));
 
         // Uncommitted work lands in the checked-out layer.
         repo.set_head("refs/heads/second").unwrap();
@@ -1593,6 +1630,7 @@ mod tests {
             "Layer 2 of 2: first → second. Includes uncommitted changes."
         );
         assert!(!diff.sections[0].rationale.contains("uncommitted"));
+        assert_eq!(diff.sections[1].span.as_ref().unwrap().new, Point::Disk);
     }
 
     /// Lines added across the whole diff, in order.
@@ -1788,6 +1826,15 @@ mod tests {
         let paths: Vec<_> = diff.files.iter().map(|f| f.path()).collect();
         assert_eq!(paths, ["a.txt", "a.txt", "b.txt"]);
         assert_eq!(added(&diff), ["four", "TWO", "b"]);
+        // Each layer's span reads it on its own, from its parent.
+        let (_, bottom) = source
+            .arch_snapshots(diff.sections[0].span.as_ref(), &|_| true)
+            .unwrap();
+        assert!(!bottom.all.contains("b.txt"));
+        let (before, _) = source
+            .arch_snapshots(diff.sections[1].span.as_ref(), &|_| true)
+            .unwrap();
+        assert_eq!(before.files["a.txt"], bottom.files["a.txt"]);
 
         // An edit jj hasn't snapshotted yet shows in the working copy's layer.
         fs::write(dir.path().join("c.txt"), "c\n").unwrap();
