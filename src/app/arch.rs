@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use super::{App, ArchAction, Effect, Row};
+use super::{App, ArchAction, Effect, Focus, Row};
 use crate::arch::layout::{self, Bands, Filter};
 use crate::arch::{Arch, Callers, ModuleStatus, ViewArch};
 use crate::diff::LineKind;
@@ -771,6 +771,7 @@ impl App {
         };
         self.arch.selected = Some(module);
         self.arch.open = false;
+        self.focus = Focus::Diff;
         self.collapsed[file] = false;
         let first_hunk = !self.diff.files[file].hunks.is_empty();
         if first_hunk {
@@ -830,6 +831,7 @@ impl App {
         };
         self.arch.selected = Some(module);
         self.arch.open = false;
+        self.focus = Focus::Diff;
         self.unfold_hunk(file, hunk);
         self.rebuild_rows();
         // On the line, or on its hunk when the line is folded away, as
