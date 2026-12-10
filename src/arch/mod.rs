@@ -5,6 +5,7 @@
 pub mod config;
 mod ecma;
 mod fsharp;
+pub mod functions;
 pub mod glob;
 pub mod layout;
 mod lex;
@@ -15,6 +16,7 @@ mod rust;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use config::{Config, Project};
+pub use functions::{Callers, Function, NameAt};
 
 /// One end of the review: the files in a layer with their text, and every
 /// path in the tree, for following imports to files outside the layers.
@@ -174,6 +176,9 @@ pub struct Arch {
     /// uses it), by index.
     pub uses: Vec<Vec<usize>>,
     pub used_by: Vec<Vec<usize>>,
+    /// Per module, the functions the review adds, changes or removes, with
+    /// the modules that call each.
+    pub functions: Vec<Vec<Function>>,
     /// Files in layers whose language rrrev can't read imports from, by
     /// extension, with how many.
     pub unread: BTreeMap<String, usize>,
@@ -279,6 +284,7 @@ impl Arch {
             uses[e.from].push(i);
             used_by[e.to].push(i);
         }
+        let functions = changed_functions(&modules, &edges, &used_by, base, head);
         let mut unread = BTreeMap::new();
         for m in &modules {
             if language(&m.path).is_none() {
@@ -299,6 +305,7 @@ impl Arch {
             edges,
             uses,
             used_by,
+            functions,
             unread,
         }
     }
@@ -339,6 +346,85 @@ impl Arch {
             .iter()
             .filter(|e| !e.allowed && e.status != EdgeStatus::Removed)
     }
+}
+
+/// Each module's functions the review touches, and which of the modules
+/// that use it call each one: the ones whose code names it, at the end the
+/// use is at (the start, for a use or function the review removes).
+fn changed_functions(
+    modules: &[Module],
+    edges: &[Edge],
+    used_by: &[Vec<usize>],
+    base: &Snapshot,
+    head: &Snapshot,
+) -> Vec<Vec<Function>> {
+    let mut names: HashMap<(bool, usize), BTreeSet<String>> = HashMap::new();
+    let mut calls = |module: usize, before: bool, name: &str| -> bool {
+        let m = &modules[module];
+        let Some(lang) = language(&m.path) else {
+            return false;
+        };
+        names
+            .entry((before, module))
+            .or_insert_with(|| {
+                let text = if before {
+                    base.files.get(m.old_path.as_ref().unwrap_or(&m.path))
+                } else {
+                    head.files.get(&m.path)
+                };
+                functions::idents(lang, text.map_or("", |t| t.as_str()))
+            })
+            .contains(name)
+    };
+    let mut out = vec![Vec::new(); modules.len()];
+    for (i, m) in modules.iter().enumerate() {
+        let Some(lang) = language(&m.path) else {
+            continue;
+        };
+        if !m.status.is_touched() {
+            continue;
+        }
+        let before = base
+            .files
+            .get(m.old_path.as_ref().unwrap_or(&m.path))
+            .map(String::as_str);
+        let after = head.files.get(&m.path).map(String::as_str);
+        let after = if m.status == ModuleStatus::Removed {
+            None
+        } else {
+            after
+        };
+        for change in functions::compare(lang, before, after) {
+            let (def, status) = (change.def().clone(), change.status);
+            let at = change
+                .new
+                .as_ref()
+                .zip(after)
+                .map(|(new, text)| functions::NameAt::find(text, new.name_at));
+            let old_lines = change.old.as_ref().zip(before).map(|(d, t)| d.lines(t));
+            let new_lines = change.new.as_ref().zip(after).map(|(d, t)| d.lines(t));
+            let mut users = Vec::new();
+            for &e in &used_by[i] {
+                let edge = &edges[e];
+                let before = edge.status == EdgeStatus::Removed || status == ModuleStatus::Removed;
+                if calls(edge.from, before, &def.name) {
+                    users.push(edge.from);
+                }
+            }
+            users.dedup();
+            out[i].push(Function {
+                name: def.name,
+                signature: def.signature,
+                status,
+                used_by: users,
+                callers: functions::Callers::ByName(None),
+                at,
+                old_lines,
+                new_lines,
+            });
+        }
+    }
+    out
 }
 
 /// Names each module by its path under its layer's folder, without the

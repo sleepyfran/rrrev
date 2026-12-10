@@ -207,6 +207,10 @@ pub const SECTIONS: &[Section] = &[
                 "Enter",
                 "focus on the module: what uses it on the left, what it uses on the right; there, h / l / j / k pick one, Enter moves the focus onto it, Backspace or C-o goes back",
             ),
+            (
+                "s",
+                "show or hide the functions the review adds, changes or removes in each box (name, parameters, return type); in the focus view, j / k on the middle box walks them and Enter opens the highlighted one's change in the diff (o still opens the file's first change), lines join each to the modules on the left that call it, and highlighting one of those shows which functions it calls. Who calls what comes from the language server's references when the files on disk are the version shown (`:lsp` says which servers run); until it answers, or without one, it goes by name, and the panel says which",
+            ),
             ("o", "the module's changes, in the diff; ga comes back"),
             ("r", "mark all of the module's changes reviewed, or not"),
             (

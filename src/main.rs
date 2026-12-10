@@ -439,6 +439,10 @@ fn run(
     // The question out to a language server, if any: a new one calls off
     // the last, so only the latest answer counts.
     let mut asked: Option<Asked> = None;
+    // The architecture view's questions about who calls each function, out
+    // to the servers, and the ones to ask again once a server is ready.
+    let mut calls: HashMap<(usize, u64), CallAsked> = HashMap::new();
+    let mut calls_later: Vec<(Instant, CallAsked)> = Vec::new();
     // Edits made elsewhere while the review is open, waiting for a moment
     // the review can take them.
     let diffs = watch::DiffWatch::start(source, &app.diff);
@@ -469,6 +473,10 @@ fn run(
             app.finish_walkthrough(job, result);
         }
         for reply in lsp.poll() {
+            if let Some(call) = calls.remove(&(reply.server, reply.id)) {
+                take_calls(lsp, app, reply, call, &mut calls_later);
+                continue;
+            }
             let Some(asked) = asked.take_if(|a| (a.server, a.id) == (reply.server, reply.id))
             else {
                 continue;
@@ -494,6 +502,15 @@ fn run(
                 Question::Hover => {
                     app.finish_hover(reply.result.map(|r| app::hover_text(&r)), asked.note)
                 }
+            }
+        }
+        if !calls_later.is_empty() && lsp.status().is_none() {
+            let now = Instant::now();
+            let (due, later): (Vec<_>, Vec<_>) =
+                calls_later.drain(..).partition(|(at, _)| *at <= now);
+            calls_later = later;
+            for (_, call) in due {
+                ask_calls(lsp, app, &mut calls, call.query, call.tries + 1);
             }
         }
         app.lsp_status = lsp.status();
@@ -549,6 +566,13 @@ fn run(
         }
         while let Ok((job, result)) = archs.try_recv() {
             app.finish_arch(job, result);
+            let queries = app.call_queries(|path| match lsp.server_for(path) {
+                Some(index) => Ok(lsp.server(index).name.clone()),
+                None => Err(lsp.why_none(path)),
+            });
+            for query in queries {
+                ask_calls(lsp, app, &mut calls, query, 1);
+            }
         }
         while let Ok(result) = posts.try_recv() {
             app.finish_post(result);
@@ -827,6 +851,99 @@ fn load_arch(
     Ok(Some(arch::ViewArch::compare_all(
         &project, &base, &head, moves,
     )))
+}
+
+/// How many times to ask a server who calls a function before going by
+/// names: an empty answer, or a refusal, means it isn't ready yet.
+const CALL_TRIES: u32 = 8;
+
+/// A question out to a language server about who calls a function in the
+/// architecture view, and how many times it's been asked.
+struct CallAsked {
+    query: app::CallQuery,
+    tries: u32,
+}
+
+/// Asks the server for a function's references, from where its name is,
+/// so they're resolved by type and not by name. The file on disk has to
+/// be the revision the view shows, or the place would be wrong.
+fn ask_calls(
+    lsp: &mut lsp::Lsp,
+    app: &mut App,
+    calls: &mut HashMap<(usize, u64), CallAsked>,
+    query: app::CallQuery,
+    tries: u32,
+) {
+    let full = lsp.workdir().join(&query.path);
+    let on_disk = fs::read_to_string(&full).ok().and_then(|text| {
+        text.lines()
+            .nth(query.at.line as usize)
+            .map(|l| l.trim_end_matches('\r').to_string())
+    });
+    if on_disk.as_deref() != Some(query.at.text.as_str()) {
+        let why = "the file on disk isn't the version shown".to_string();
+        return app.finish_calls(&query, Err(why));
+    }
+    let Some(index) = lsp.server_for(&query.path) else {
+        let why = lsp.why_none(&query.path);
+        return app.finish_calls(&query, Err(why));
+    };
+    lsp.open(&query.path);
+    let server = lsp.server(index);
+    let character = lsp::to_character(&query.at.text, query.at.column, server.encoding);
+    let id = server.request(
+        "textDocument/references",
+        serde_json::json!({
+            "textDocument": {"uri": lsp::uri(&full)},
+            "position": {"line": query.at.line, "character": character},
+            "context": {"includeDeclaration": true},
+        }),
+    );
+    calls.insert((index, id), CallAsked { query, tries });
+}
+
+/// A server's answer about who calls a function: the files its references
+/// are in. One that finds nothing, not even the definition, or refuses,
+/// is asked again a little later, as it's still loading the project.
+fn take_calls(
+    lsp: &mut lsp::Lsp,
+    app: &mut App,
+    reply: lsp::Reply,
+    call: CallAsked,
+    later: &mut Vec<(Instant, CallAsked)>,
+) {
+    let name = lsp.server(reply.server).name.clone();
+    let again = Instant::now() + Duration::from_secs(2);
+    let gone = matches!(
+        lsp.server(reply.server).state,
+        lsp::server::State::Exited(_)
+    );
+    match reply.result {
+        Ok(result) => {
+            let places = lsp::locations(&result);
+            if places.is_empty() && call.tries < CALL_TRIES && !gone {
+                later.push((again, call));
+                return;
+            }
+            if places.is_empty() {
+                let why = format!("{name} found nothing, not even the definition");
+                return app.finish_calls(&call.query, Err(why));
+            }
+            let workdir = lsp.workdir().to_path_buf();
+            let paths = places
+                .into_iter()
+                .map(|(path, _, _)| {
+                    path.strip_prefix(&workdir)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            app.finish_calls(&call.query, Ok((name, paths)));
+        }
+        Err(_) if call.tries < CALL_TRIES && !gone => later.push((again, call)),
+        Err(e) => app.finish_calls(&call.query, Err(format!("{name}: {e}"))),
+    }
 }
 
 /// What a request to a language server was for.

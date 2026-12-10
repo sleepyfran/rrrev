@@ -32,7 +32,7 @@ mod walkthrough;
 pub(crate) mod test_support;
 
 pub use action::{Action, ArchAction, Effect, GoTo, Spot, VerdictAction, WalkthroughAction};
-pub use arch::{ArchState, ArchView, Column};
+pub use arch::{ArchState, ArchView, CallQuery, Column};
 pub use ask::{Answer, AskPanel};
 pub use column::FindChar;
 pub use comments_menu::{CommentsMenu, DismissCopied};

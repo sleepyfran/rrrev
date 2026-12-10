@@ -13,8 +13,8 @@ use ratatui::{
 
 use super::{clear, spinner, truncate_left, truncate_right};
 use crate::app::{App, ArchState, Column};
-use crate::arch::layout::{BOX_HEIGHT, Mark, Routes, Tone, line_char};
-use crate::arch::{Arch, Edge, EdgeStatus, ModuleStatus};
+use crate::arch::layout::{BOX_HEIGHT, MAX_FUNCTION_ROWS, Mark, Routes, Tone, line_char};
+use crate::arch::{Arch, Edge, EdgeStatus, Function, ModuleStatus};
 use crate::theme::Palette;
 
 /// Rows of the panel describing the selection.
@@ -67,8 +67,9 @@ pub(super) fn render_arch(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
 
+    let panel = PANEL + u16::from(function_note(app).is_some());
     let [diagram_area, panel_area] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(PANEL)]).areas(area);
+        Layout::vertical([Constraint::Min(0), Constraint::Length(panel)]).areas(area);
     let in_focus = app.arch.focus.is_some();
     let subtitle = if in_focus {
         " · focus: what uses it ◀ ▶ what it uses ".to_string()
@@ -210,11 +211,13 @@ fn draw_box(
     name_style: Style,
     second: &str,
     second_style: Style,
+    extra: Vec<Line<'static>>,
     p: &Palette,
 ) {
     // Drawn whole on the side, then copied in for the rows inside `clip`,
     // so a box scrolled half out of view still shows its half.
-    let whole = Rect::new(0, 0, width, BOX_HEIGHT);
+    let height = BOX_HEIGHT + extra.len() as u16;
+    let whole = Rect::new(0, 0, width, height);
     let mut scratch = Buffer::empty(whole);
     scratch.set_style(whole, p.base());
     let block = Block::new()
@@ -228,17 +231,18 @@ fn draw_box(
     let inner = block.inner(whole);
     ratatui::widgets::Widget::render(block, whole, &mut scratch);
     let room = inner.width.saturating_sub(2) as usize;
-    let lines = vec![
+    let mut lines = vec![
         Line::from(Span::styled(truncate_left(name, room), name_style)),
         Line::from(Span::styled(truncate_right(second, room), second_style)),
     ];
+    lines.extend(extra);
     let text = Rect {
         x: inner.x + 1,
         width: inner.width.saturating_sub(2),
         ..inner
     };
     ratatui::widgets::Widget::render(Paragraph::new(lines), text, &mut scratch);
-    for row in 0..BOX_HEIGHT {
+    for row in 0..height {
         let sy = y + row as i32;
         if sy < clip.y as i32 || sy >= (clip.y + clip.height) as i32 {
             continue;
@@ -260,10 +264,10 @@ fn render_bands(buf: &mut Buffer, area: Rect, app: &mut App) {
     }
     // Keep the selection on screen, with its layer's heading if there's room.
     if let Some(b) = app.arch.selected_box() {
-        let bands = &app.arch.bands.as_ref().expect("laid out").2;
+        let bands = &app.arch.bands.as_ref().expect("laid out").3;
         let placed = &bands.boxes[b];
         let top = placed.y.saturating_sub(2);
-        let bottom = placed.y + BOX_HEIGHT + 2;
+        let bottom = placed.y + placed.height + 2;
         if top < app.arch.scroll {
             app.arch.scroll = top;
         } else if bottom > app.arch.scroll + area.height {
@@ -274,7 +278,7 @@ fn render_bands(buf: &mut Buffer, area: Rect, app: &mut App) {
     let Some(arch) = app.arch.arch() else {
         return;
     };
-    let bands = &app.arch.bands.as_ref().expect("laid out").2;
+    let bands = &app.arch.bands.as_ref().expect("laid out").3;
     let selected = app.arch.selected_box();
     let at = |x: u16, y: u16| -> Option<(u16, u16)> {
         let y = y.checked_sub(scroll)?;
@@ -340,7 +344,7 @@ fn render_bands(buf: &mut Buffer, area: Rect, app: &mut App) {
     let clip = area;
     for (i, placed) in bands.boxes.iter().enumerate() {
         let y = area.y as i32 + placed.y as i32 - scroll as i32;
-        if y + (BOX_HEIGHT as i32) <= area.y as i32 || y >= (area.y + area.height) as i32 {
+        if y + (placed.height as i32) <= area.y as i32 || y >= (area.y + area.height) as i32 {
             continue;
         }
         let m = &arch.modules[placed.module];
@@ -366,6 +370,15 @@ fn render_bands(buf: &mut Buffer, area: Rect, app: &mut App) {
             name_style = name_style.crossed_out();
         }
         let second = status_line(app, placed.module);
+        let functions = function_lines(
+            app.arch.functions_of(placed.module),
+            bands.box_width.saturating_sub(4) as usize,
+            0,
+            MAX_FUNCTION_ROWS,
+            None,
+            &|_| false,
+            &p,
+        );
         draw_box(
             buf,
             clip,
@@ -377,6 +390,7 @@ fn render_bands(buf: &mut Buffer, area: Rect, app: &mut App) {
             name_style,
             &second,
             Style::new().fg(p.faint),
+            functions,
             &p,
         );
     }
@@ -413,6 +427,8 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
     };
     let (users, uses) = app.arch.columns(focus.center);
     let center = &arch.modules[focus.center];
+    let functions = app.arch.functions_of(focus.center);
+    let cursor = app.arch.selected_function();
 
     // Where the centre sits among the layers.
     let mut strip: Vec<Span> = Vec::new();
@@ -470,16 +486,61 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
             row.saturating_sub(room - 1).min(len - room)
         }
     };
-    let center_y = slots_y
-        + (room.min(users.len().max(uses.len()).max(1)) as u16 * SLOT).saturating_sub(SLOT) / 2;
+
+    // The centre's functions: as many as fit, scrolled to the highlighted
+    // one, the last row saying what's left out when they don't all fit.
+    let fits = (body.height.saturating_sub(1 + BOX_HEIGHT)) as usize;
+    let rows = functions.len().min(fits);
+    let window = if functions.len() > rows {
+        rows.saturating_sub(1)
+    } else {
+        rows
+    };
+    let first_function = cursor
+        .map_or(0, |c| c.saturating_sub(window.saturating_sub(1)))
+        .min(functions.len().saturating_sub(window));
+    let center_height = BOX_HEIGHT + rows as u16;
+    let side_span = (room.min(users.len().max(uses.len()).max(1)) as u16 * SLOT).saturating_sub(1);
+    let center_y = (slots_y + side_span.saturating_sub(center_height) / 2)
+        .min((body.y + body.height).saturating_sub(center_height));
     let center_mid = center_y + 1;
+    // The row a function is on in the centre box, if it's in view.
+    let function_y = |f: usize| {
+        (f >= first_function && f < first_function + window)
+            .then(|| center_y + 3 + (f - first_function) as u16)
+    };
+    // Where a module using the centre points at: the rows of the functions
+    // it calls, or the centre's name when it calls none of them.
+    let targets = |m: usize| -> Vec<u16> {
+        let ys: Vec<u16> = functions
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.used_by.contains(&m))
+            .filter_map(|(i, _)| function_y(i))
+            .collect();
+        if ys.is_empty() { vec![center_mid] } else { ys }
+    };
+    // What's joined to what's highlighted: the modules calling the
+    // highlighted function, or the functions the highlighted user calls.
+    let highlighted_user = (focus.column == Column::UsedBy)
+        .then(|| users.get(focus.row).copied())
+        .flatten();
+    let active_users: Vec<usize> = match (cursor, highlighted_user) {
+        (Some(f), _) => functions[f].used_by.clone(),
+        (_, Some(m)) if !functions.is_empty() => vec![m],
+        _ => Vec::new(),
+    };
+    let called = |f: usize| highlighted_user.is_some_and(|m| functions[f].used_by.contains(&m));
+    let dimmed = !functions.is_empty() && (cursor.is_some() || highlighted_user.is_some());
 
     let mut routes = Routes::default();
+    let mut active = Routes::default();
     let mut marks: Vec<(u16, u16, char, Color)> = Vec::new();
     let mut side = |list: &[usize],
                     column: Column,
                     x: u16,
                     routes: &mut Routes,
+                    active: &mut Routes,
                     marks: &mut Vec<(u16, u16, char, Color)>| {
         let start = first(column, list.len());
         let tone = if column == Column::UsedBy {
@@ -495,57 +556,77 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
         if drawn.is_empty() {
             return drawn;
         }
-        // A bus between the column and the centre, a line to each box.
+        // A bus between the column and the centre, a line to each box, and
+        // one from it to each row of the centre they point at.
         let bus = if column == Column::UsedBy {
             x + width + 2
         } else {
             x - 3
         };
-        let mids: Vec<u16> = drawn.iter().map(|(_, _, y)| y + 1).collect();
-        let top = mids
-            .iter()
-            .copied()
-            .chain([center_mid])
-            .min()
-            .unwrap_or(center_mid);
-        let bottom = mids
-            .iter()
-            .copied()
-            .chain([center_mid])
-            .max()
-            .unwrap_or(center_mid);
-        routes.path(&[(bus, top), (bus, bottom)], tone);
-        for &mid in &mids {
-            let edge_x = if column == Column::UsedBy {
-                x + width
-            } else {
-                x - 1
-            };
-            routes.path(&[(edge_x, mid), (bus, mid)], tone);
-        }
         let center_edge = if column == Column::UsedBy {
             center_x - 1
         } else {
             center_x + width
         };
-        routes.path(&[(bus, center_mid), (center_edge, center_mid)], tone);
-        for ((_, m, _), mid) in drawn.iter().zip(&mids) {
+        let box_edge = if column == Column::UsedBy {
+            x + width
+        } else {
+            x - 1
+        };
+        let ends: Vec<(usize, u16, Vec<u16>)> = drawn
+            .iter()
+            .map(|&(_, m, y)| {
+                let to = if column == Column::UsedBy {
+                    targets(m)
+                } else {
+                    vec![center_mid]
+                };
+                (m, y + 1, to)
+            })
+            .collect();
+        let all_rows = ends
+            .iter()
+            .flat_map(|(_, mid, to)| to.iter().copied().chain([*mid]));
+        let top = all_rows.clone().min().unwrap_or(center_mid);
+        let bottom = all_rows.max().unwrap_or(center_mid);
+        routes.path(&[(bus, top), (bus, bottom)], tone);
+        let mut into: Vec<u16> = Vec::new();
+        for (m, mid, to) in &ends {
+            routes.path(&[(box_edge, *mid), (bus, *mid)], tone);
+            for &y in to {
+                routes.path(&[(bus, y), (center_edge, y)], tone);
+                if !into.contains(&y) {
+                    into.push(y);
+                }
+                if active_users.contains(m)
+                    && (cursor.is_none() || function_y(cursor.unwrap_or(0)) == Some(y))
+                {
+                    active.path(
+                        &[(box_edge, *mid), (bus, *mid), (bus, y), (center_edge, y)],
+                        tone,
+                    );
+                }
+            }
+        }
+        for ((_, m, _), (_, mid, _)) in drawn.iter().zip(&ends) {
             let edge = edge_between(arch, focus.center, *m, column);
-            let color = edge.map_or(tone_color(tone, &p), |e| edge_color(e, tone, &p));
-            let arrow_x = if column == Column::UsedBy {
-                x + width
-            } else {
-                x - 1
-            };
+            let mut color = edge.map_or(tone_color(tone, &p), |e| edge_color(e, tone, &p));
+            if column == Column::UsedBy && dimmed && !active_users.contains(m) {
+                color = p.muted;
+            }
             let c = if column == Column::UsedBy {
                 '─'
             } else {
                 '▶'
             };
-            marks.push((arrow_x, *mid, c, color));
+            marks.push((box_edge, *mid, c, color));
         }
         if column == Column::UsedBy {
-            marks.push((center_x - 1, center_mid, '▶', tone_color(tone, &p)));
+            for y in into {
+                let lit = !dimmed || active.lines.contains_key(&(center_edge, y));
+                let color = if lit { tone_color(tone, &p) } else { p.muted };
+                marks.push((center_edge, y, '▶', color));
+            }
         }
         let more = list.len().saturating_sub(start + room);
         if more > 0 {
@@ -565,14 +646,37 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
         }
         drawn
     };
-    let left = side(&users, Column::UsedBy, left_x, &mut routes, &mut marks);
-    let right = side(&uses, Column::Uses, right_x, &mut routes, &mut marks);
+    let left = side(
+        &users,
+        Column::UsedBy,
+        left_x,
+        &mut routes,
+        &mut active,
+        &mut marks,
+    );
+    let right = side(
+        &uses,
+        Column::Uses,
+        right_x,
+        &mut routes,
+        &mut active,
+        &mut marks,
+    );
+    let inside = |x: u16, y: u16| x < body.x + body.width && y < body.y + body.height;
+    // The lines, with what's joined to the highlighted one drawn over the
+    // rest, which greys out.
     for (&(x, y), &(bits, tone)) in &routes.lines {
-        if x < body.x + body.width && y < body.y + body.height {
-            buf[(x, y)]
-                .set_char(line_char(bits))
-                .set_fg(tone_color(tone, &p));
+        if !inside(x, y) {
+            continue;
         }
+        let lit = active.lines.get(&(x, y));
+        let color = match lit {
+            Some(_) => tone_color(tone, &p),
+            None if dimmed && tone == Tone::UsedBy => p.muted,
+            None => tone_color(tone, &p),
+        };
+        let bits = bits | lit.map_or(0, |(b, _)| *b);
+        buf[(x, y)].set_char(line_char(bits)).set_fg(color);
     }
 
     let clip = body;
@@ -589,6 +693,8 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
             let color = edge.map_or(tone_color(tone, &p), |e| edge_color(e, tone, &p));
             let border = if highlighted {
                 Style::new().fg(p.fg).bold()
+            } else if column == Column::UsedBy && dimmed && !active_users.contains(&m) {
+                Style::new().fg(p.muted)
             } else {
                 Style::new().fg(color)
             };
@@ -624,6 +730,7 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
                 } else {
                     p.faint
                 }),
+                Vec::new(),
                 &p,
             );
         };
@@ -635,6 +742,15 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
     }
     let highlighted = focus.column == Column::Center;
     let progress = status_line(app, focus.center);
+    let lines = function_lines(
+        functions,
+        width.saturating_sub(4) as usize,
+        first_function,
+        rows,
+        cursor,
+        &called,
+        &p,
+    );
     draw_box(
         buf,
         clip,
@@ -648,6 +764,7 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
         Style::new().fg(status_color(center.status, &p)).bold(),
         &format!("{} · {progress}", arch.layers[center.layer].name),
         Style::new().fg(p.faint),
+        lines,
         &p,
     );
     for (x, y, c, color) in marks {
@@ -671,6 +788,71 @@ fn render_focus(buf: &mut Buffer, area: Rect, app: &mut App) {
             Style::new().fg(p.faint),
         );
     }
+}
+
+/// A box's rows for `functions`, `rows` of them from `first`, the last one
+/// saying how many are left out when they don't all fit; `cursor` is
+/// picked out, and the ones `called` says the highlighted module calls.
+fn function_lines(
+    functions: &[Function],
+    room: usize,
+    first: usize,
+    rows: usize,
+    cursor: Option<usize>,
+    called: &dyn Fn(usize) -> bool,
+    p: &Palette,
+) -> Vec<Line<'static>> {
+    if rows == 0 || functions.is_empty() {
+        return Vec::new();
+    }
+    let cut = functions.len() > rows;
+    let window = if cut { rows - 1 } else { rows };
+    let mut lines: Vec<Line<'static>> = functions
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(window)
+        .map(|(i, f)| {
+            let (mark, color) = match f.status {
+                ModuleStatus::Added => ('+', p.green),
+                ModuleStatus::Removed => ('-', p.red),
+                _ => ('~', p.yellow),
+            };
+            let mut text = Style::new().fg(if f.status == ModuleStatus::Removed {
+                p.faint
+            } else {
+                p.fg
+            });
+            if f.status == ModuleStatus::Removed {
+                text = text.crossed_out();
+            }
+            if called(i) {
+                text = text.fg(p.magenta).bold();
+            }
+            let signature = truncate_right(&f.signature, room.saturating_sub(2));
+            let mut line = Line::from(vec![
+                Span::styled(format!("{mark} "), Style::new().fg(color)),
+                Span::styled(signature, text),
+            ]);
+            if cursor == Some(i) {
+                let pad = room.saturating_sub(line.width());
+                line.spans.push(Span::raw(" ".repeat(pad)));
+                line = line.bg(p.cursor).bold();
+            }
+            line
+        })
+        .collect();
+    if cut {
+        let above = first;
+        let below = functions.len() - first - window;
+        let text = match (above, below) {
+            (0, n) => format!("… {n} more"),
+            (n, 0) => format!("… {n} more above"),
+            (a, b) => format!("… {a} above, {b} below"),
+        };
+        lines.push(Line::from(Span::styled(text, Style::new().fg(p.faint))));
+    }
+    lines
 }
 
 /// The edge between the centre and a module in one of its columns.
@@ -699,9 +881,9 @@ fn render_panel(frame: &mut Frame, area: Rect, app: &App) {
                 "{}{}",
                 if app.arch.views().len() > 1 { " Tab next view ·" } else { "" },
                 if app.arch.focus.is_some() {
-                    " h/l sides · j/k move · Enter go there / open its diff · Backspace back · o diff · r reviewed · q bands "
+                    " h/l sides · j/k move · Enter go there / the function's change · Backspace back · o file's diff · r reviewed · s functions · q bands "
                 } else {
-                    " hjkl move · Enter focus · o open its diff · r reviewed · f filter · q back to the diff "
+                    " hjkl move · Enter focus · o open its diff · r reviewed · f filter · s functions · q back to the diff "
                 }
             ))
             .fg(p.faint)
@@ -749,8 +931,64 @@ fn render_panel(frame: &mut Frame, area: Rect, app: &App) {
     uses.extend(list(arch.uses_of(m).collect()));
     let mut used_by = vec![Span::raw("used by: ").fg(p.magenta)];
     used_by.extend(list(arch.users_of(m).collect()));
-    let lines = vec![Line::from(head), Line::from(uses), Line::from(used_by)];
+    let mut lines = vec![Line::from(head), Line::from(uses), Line::from(used_by)];
+    lines.extend(function_note(app));
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// In the focus view, the function picked out in words and who calls it,
+/// or the centre's functions the highlighted module calls.
+fn function_note(app: &App) -> Option<Line<'static>> {
+    let p = app.palette;
+    let arch = app.arch.arch()?;
+    let focus = app.arch.focus.as_ref()?;
+    let functions = app.arch.functions_of(focus.center);
+    let names = |modules: Vec<usize>| -> String {
+        let mut labels: Vec<&str> = modules
+            .iter()
+            .map(|&m| arch.modules[m].label.as_str())
+            .collect();
+        labels.sort();
+        labels.join(", ")
+    };
+    if let Some(f) = app.arch.selected_function() {
+        let f = &functions[f];
+        let callers = if f.used_by.is_empty() {
+            Span::raw("no other module in the layers").fg(p.faint)
+        } else {
+            Span::raw(names(f.used_by.clone())).fg(p.fg)
+        };
+        return Some(Line::from(vec![
+            Span::raw(format!("{} ", f.status.word())).fg(status_color(f.status, &p)),
+            Span::raw(f.signature.clone()).fg(p.fg).bold(),
+            Span::raw(" · called by: ").fg(p.magenta),
+            callers,
+            Span::raw(format!(" ({})", f.callers.describe())).fg(p.faint),
+        ]));
+    }
+    if focus.column != Column::UsedBy || functions.is_empty() {
+        return None;
+    }
+    let m = app.arch.focused()?;
+    let called: Vec<&str> = functions
+        .iter()
+        .filter(|f| f.used_by.contains(&m))
+        .map(|f| f.name.as_str())
+        .collect();
+    let center = &arch.modules[focus.center].label;
+    Some(Line::from(if called.is_empty() {
+        vec![
+            Span::raw(format!(
+                "calls none of the functions the review touches in {center}"
+            ))
+            .fg(p.faint),
+        ]
+    } else {
+        vec![
+            Span::raw(format!("calls in {center}: ")).fg(p.magenta),
+            Span::raw(called.join(", ")).fg(p.fg),
+        ]
+    }))
 }
 
 #[cfg(test)]
@@ -783,6 +1021,46 @@ mod demo {
             .join("\n")
     }
 
+    /// Asks the language servers who calls each function, as the main
+    /// loop does, until they've all answered or a few minutes pass.
+    fn resolve_calls(app: &mut App, workdir: &std::path::Path) {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+        let mut lsp = crate::lsp::Lsp::new(workdir, crate::languages::Registry::global());
+        let mut calls = HashMap::new();
+        let mut later = Vec::new();
+        let queries = app.call_queries(|path| match lsp.server_for(path) {
+            Some(index) => Ok(lsp.server(index).name.clone()),
+            None => Err(lsp.why_none(path)),
+        });
+        for query in queries {
+            crate::ask_calls(&mut lsp, app, &mut calls, query, 1);
+        }
+        let until = Instant::now() + Duration::from_secs(300);
+        while (!calls.is_empty() || !later.is_empty()) && Instant::now() < until {
+            for reply in lsp.poll() {
+                if let Some(call) = calls.remove(&(reply.server, reply.id)) {
+                    crate::take_calls(&mut lsp, app, reply, call, &mut later);
+                }
+            }
+            if lsp.status().is_none() {
+                let now = Instant::now();
+                let (due, rest): (Vec<_>, Vec<_>) = later.drain(..).partition(|(at, _)| *at <= now);
+                later = rest;
+                for (_, call) in due {
+                    let tries = call.tries + 1;
+                    crate::ask_calls(&mut lsp, app, &mut calls, call.query, tries);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        eprintln!(
+            "calls left: {} asked, {} to ask again",
+            calls.len(),
+            later.len()
+        );
+    }
+
     #[test]
     #[ignore]
     fn arch_demo() {
@@ -809,6 +1087,9 @@ mod demo {
         };
         let views = crate::arch::ViewArch::compare_all(&project, &base, &head, &Default::default());
         app.finish_arch(job, Ok(Some(views)));
+        if std::env::var("RRREV_ARCH_LSP").is_ok() {
+            resolve_calls(&mut app, source.workdir());
+        }
         draw(&mut app, w, h);
         for key in keys.chars() {
             let action = match key {

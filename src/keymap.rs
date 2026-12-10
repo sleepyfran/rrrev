@@ -216,6 +216,7 @@ pub fn arch_action(key: KeyEvent) -> Option<ArchAction> {
         KeyCode::Char('o') => ArchAction::OpenDiff,
         KeyCode::Char('r') => ArchAction::ToggleReviewed,
         KeyCode::Char('f') => ArchAction::Filter,
+        KeyCode::Char('s') => ArchAction::ToggleFunctions,
         KeyCode::Backspace => ArchAction::Back,
         KeyCode::Tab => ArchAction::NextView,
         KeyCode::BackTab => ArchAction::PrevView,

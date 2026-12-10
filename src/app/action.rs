@@ -208,6 +208,8 @@ pub enum ArchAction {
     ToggleReviewed,
     /// Which modules the bands show.
     Filter,
+    /// Shows or hides the functions the review touches.
+    ToggleFunctions,
     /// Back to the module centred before.
     Back,
     /// `Tab` / `S-Tab`: the config's next or previous view.

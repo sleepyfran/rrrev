@@ -140,6 +140,17 @@ impl Lsp {
         }
     }
 
+    /// Why a file has no server, once [`Lsp::server_for`] found none.
+    pub fn why_none(&self, path: &str) -> String {
+        match self.registry.for_path(path) {
+            Some(language) => self.missing.get(&language.name).map_or_else(
+                || format!("no language server for {}", language.name),
+                |why| why.clone(),
+            ),
+            None => "no language server for this file".to_string(),
+        }
+    }
+
     /// Adds a server that's already connected, as tests do.
     #[cfg(test)]
     fn add(
@@ -155,7 +166,6 @@ impl Lsp {
         id
     }
 
-    #[allow(dead_code)]
     pub fn workdir(&self) -> &Path {
         &self.workdir
     }

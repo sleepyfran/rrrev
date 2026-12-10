@@ -9,6 +9,9 @@ use super::{Arch, EdgeStatus};
 
 /// Rows a box takes: its borders, its name and its status.
 pub const BOX_HEIGHT: u16 = 4;
+/// The most function rows a box in the bands gets; past it, the last row
+/// says how many more there are.
+pub const MAX_FUNCTION_ROWS: usize = 6;
 /// Rows between two rows of boxes: one per kind of edge.
 const CHANNEL: u16 = 2;
 /// Columns kept free on the right for the lanes.
@@ -16,6 +19,15 @@ const LANES: u16 = 3;
 const GAP: u16 = 2;
 const MIN_BOX: u16 = 14;
 const MAX_BOX: u16 = 30;
+/// How wide boxes may grow to fit their functions.
+const MAX_BOX_WITH_FUNCTIONS: u16 = 44;
+
+/// The rows `module`'s functions take in its box, when they're shown.
+pub fn function_rows(arch: &Arch, module: usize) -> u16 {
+    arch.functions
+        .get(module)
+        .map_or(0, |f| f.len().min(MAX_FUNCTION_ROWS) as u16)
+}
 
 /// Which modules the diagram shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,6 +84,8 @@ pub struct Placed {
     pub x: u16,
     pub y: u16,
     pub tier: usize,
+    /// Its rows, borders included: taller with functions in it.
+    pub height: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,14 +120,34 @@ pub struct Bands {
 }
 
 impl Bands {
-    pub fn new(arch: &Arch, shown: &BTreeSet<usize>, width: u16) -> Bands {
+    /// Lays out the `shown` modules; with `functions`, each box lists the
+    /// ones the review touches.
+    pub fn new(arch: &Arch, shown: &BTreeSet<usize>, width: u16, functions: bool) -> Bands {
         let longest = shown
             .iter()
             .map(|&m| arch.modules[m].label.chars().count() as u16)
             .max()
             .unwrap_or(0);
+        // Two for the mark before each signature.
+        let longest_function = if functions {
+            shown
+                .iter()
+                .flat_map(|&m| &arch.functions[m])
+                .map(|f| f.signature.chars().count() as u16 + 2)
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let widest = if longest_function > 0 {
+            MAX_BOX_WITH_FUNCTIONS
+        } else {
+            MAX_BOX
+        };
         let room = width.saturating_sub(LANES + 2);
-        let box_width = (longest + 4).clamp(MIN_BOX, MAX_BOX).min(room.max(MIN_BOX));
+        let box_width = (longest.max(longest_function) + 4)
+            .clamp(MIN_BOX, widest)
+            .min(room.max(MIN_BOX));
         let per_row = ((room + GAP) / (box_width + GAP)).max(1) as usize;
         let mut bands = Vec::new();
         let mut tiers: Vec<Tier> = Vec::new();
@@ -142,22 +176,31 @@ impl Bands {
                 let left = 1 + room.saturating_sub(used) / 2;
                 let tier = tiers.len();
                 let mut ids = Vec::new();
+                let mut tallest = BOX_HEIGHT;
                 for (i, &module) in row.iter().enumerate() {
+                    let height = BOX_HEIGHT
+                        + if functions {
+                            function_rows(arch, module)
+                        } else {
+                            0
+                        };
+                    tallest = tallest.max(height);
                     ids.push(boxes.len());
                     boxes.push(Placed {
                         module,
                         x: left + i as u16 * (box_width + GAP),
                         y,
                         tier,
+                        height,
                     });
                 }
                 tiers.push(Tier {
                     layer,
                     y,
                     boxes: ids,
-                    channel: y + BOX_HEIGHT,
+                    channel: y + tallest,
                 });
-                y += BOX_HEIGHT + CHANNEL;
+                y += tallest + CHANNEL;
             }
         }
         Bands {
@@ -351,7 +394,7 @@ impl Routes {
         let xs = bands.center(selected) - 1 + nudge;
         let xt = bands.center(other) - 1 + nudge;
         let top = |b: &Placed| b.y;
-        let bottom = |b: &Placed| b.y + BOX_HEIGHT - 1;
+        let bottom = |b: &Placed| b.y + b.height - 1;
         let channel = |tier: usize| bands.tiers[tier].channel + row;
         let (my_port, their_port, points) = if t == s || t == s + 1 {
             let c = channel(s);
@@ -442,7 +485,7 @@ mod tests {
     fn bands_follow_the_layers_and_hide_what_the_filter_leaves_out() {
         let arch = arch();
         let shown = visible(&arch, Filter::Neighbours);
-        let bands = Bands::new(&arch, &shown, 80);
+        let bands = Bands::new(&arch, &shown, 80, false);
         let labels: Vec<&str> = bands
             .boxes
             .iter()
@@ -461,7 +504,7 @@ mod tests {
     #[test]
     fn steps_between_boxes() {
         let arch = arch();
-        let bands = Bands::new(&arch, &visible(&arch, Filter::All), 80);
+        let bands = Bands::new(&arch, &visible(&arch, Filter::All), 80, false);
         let top = bands.find(0).unwrap();
         let down = bands.step(top, 0, 1);
         assert_eq!(bands.boxes[down].tier, 1);
@@ -477,7 +520,7 @@ mod tests {
     #[test]
     fn routes_the_selected_modules_edges() {
         let arch = arch();
-        let bands = Bands::new(&arch, &visible(&arch, Filter::All), 80);
+        let bands = Bands::new(&arch, &visible(&arch, Filter::All), 80, false);
         let top = bands.find(0).unwrap();
         let routes = Routes::new(&arch, &bands, top);
         // Two uses: an arrow into `mid` from above and one into `low`, two

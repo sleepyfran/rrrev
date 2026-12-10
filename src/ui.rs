@@ -2769,10 +2769,10 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
                     " ? help  Tab next view  Enter focus  o diff  q close "
                 }
                 _ if app.arch.open && app.arch.focus.is_some() => {
-                    " ? help  Enter go there  Backspace back  o diff  q bands "
+                    " ? help  Enter go there  Backspace back  o diff  s functions  q bands "
                 }
                 _ if app.arch.open => {
-                    " ? help  Enter focus  o diff  r reviewed  f filter  q close "
+                    " ? help  Enter focus  o diff  r reviewed  f filter  s functions  q close "
                 }
                 _ if app.walkthrough.is_some() => {
                     " ? help  l next  h previous  r reviewed  Enter go there  q close "

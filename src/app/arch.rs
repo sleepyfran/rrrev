@@ -10,7 +10,8 @@ use std::time::Instant;
 
 use super::{App, ArchAction, Effect, Row};
 use crate::arch::layout::{self, Bands, Filter};
-use crate::arch::{Arch, ModuleStatus, ViewArch};
+use crate::arch::{Arch, Callers, ModuleStatus, ViewArch};
+use crate::diff::LineKind;
 
 /// Where the architecture is at.
 #[derive(Debug, Default)]
@@ -40,7 +41,8 @@ pub enum Column {
 pub struct FocusView {
     pub center: usize,
     pub column: Column,
-    /// The highlighted row of the side column.
+    /// The highlighted row of the side column, or, in the middle with the
+    /// functions shown, the highlighted function.
     pub row: usize,
     /// The modules centred before, for going back.
     pub back: Vec<usize>,
@@ -66,15 +68,34 @@ pub struct ArchView {
     /// The view `:arch <name>` asked for while it was still loading.
     wanted: Option<String>,
     pub filter: Filter,
+    /// Whether the boxes leave out the functions the review touches (`s`).
+    pub hide_functions: bool,
     /// The selected module, by index into the architecture's modules.
     pub selected: Option<usize>,
     pub focus: Option<FocusView>,
-    /// The bands laid out for a width and filter, kept until either changes.
-    pub bands: Option<(u16, Filter, Bands)>,
+    /// The bands laid out for a width, filter and whether functions are
+    /// shown, kept until one of them changes.
+    pub bands: Option<(u16, Filter, bool, Bands)>,
     /// The first row of the bands drawn.
     pub scroll: u16,
     /// The diff it was read for, to read it again once that changes.
     pub fingerprint: u64,
+    /// The job that read what's shown, so answers about an older read are
+    /// dropped.
+    pub job: u64,
+}
+
+/// A function to ask a language server for the references of, to know
+/// which modules call it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallQuery {
+    pub job: u64,
+    pub view: usize,
+    pub module: usize,
+    pub function: usize,
+    /// Its module's file, relative to the working folder.
+    pub path: String,
+    pub at: crate::arch::NameAt,
 }
 
 impl ArchView {
@@ -125,12 +146,18 @@ impl ArchView {
             return None;
         };
         let arch = &views.get(self.view)?.arch;
-        let stale = !matches!(&self.bands, Some((w, f, _)) if *w == width && *f == self.filter);
+        let functions = !self.hide_functions;
+        let stale = !matches!(&self.bands, Some((w, f, fns, _)) if *w == width && *f == self.filter && *fns == functions);
         if stale {
             let shown = layout::visible(arch, self.filter);
-            self.bands = Some((width, self.filter, Bands::new(arch, &shown, width)));
+            self.bands = Some((
+                width,
+                self.filter,
+                functions,
+                Bands::new(arch, &shown, width, functions),
+            ));
         }
-        let bands = &self.bands.as_ref()?.2;
+        let bands = &self.bands.as_ref()?.3;
         if self.selected.and_then(|m| bands.find(m)).is_none() {
             self.selected = bands.boxes.first().map(|b| b.module);
         }
@@ -139,7 +166,7 @@ impl ArchView {
 
     /// The selected module's box.
     pub fn selected_box(&self) -> Option<usize> {
-        let (_, _, bands) = self.bands.as_ref()?;
+        let (_, _, _, bands) = self.bands.as_ref()?;
         bands.find(self.selected?)
     }
 
@@ -172,6 +199,21 @@ impl ArchView {
             Column::UsedBy => users.get(focus.row).copied(),
             Column::Uses => uses.get(focus.row).copied(),
         }
+    }
+
+    /// The functions of `module` the boxes list: none while they're hidden.
+    pub fn functions_of(&self, module: usize) -> &[crate::arch::Function] {
+        match self.arch() {
+            Some(arch) if !self.hide_functions => &arch.functions[module],
+            _ => &[],
+        }
+    }
+
+    /// The focus view's highlighted function of the module in the middle.
+    pub fn selected_function(&self) -> Option<usize> {
+        let focus = self.focus.as_ref()?;
+        let count = self.functions_of(focus.center).len();
+        (focus.column == Column::Center && count > 0).then(|| focus.row.min(count - 1))
     }
 
     /// The module under the cursor, in whichever view is up.
@@ -302,6 +344,7 @@ impl App {
         }
         self.arch.saved.clear();
         self.arch.bands = None;
+        self.arch.job = job;
         let count = views.len();
         self.arch.state = ArchState::Ready(views);
         if let Some(name) = self.arch.wanted.take() {
@@ -316,6 +359,100 @@ impl App {
                 self.arch.view_summary(self.arch.view),
                 others.join(", ")
             ));
+        }
+    }
+
+    /// The functions to ask the language servers about, once the
+    /// architecture is read: every one the review adds or changes. Each is
+    /// marked as being asked about, `server` naming who'd answer for a
+    /// path, `None` when nobody would, which says why.
+    pub fn call_queries(
+        &mut self,
+        mut server: impl FnMut(&str) -> Result<String, String>,
+    ) -> Vec<CallQuery> {
+        let job = self.arch.job;
+        let ArchState::Ready(views) = &mut self.arch.state else {
+            return Vec::new();
+        };
+        let mut queries = Vec::new();
+        for (view, v) in views.iter_mut().enumerate() {
+            let arch = &mut v.arch;
+            for (module, functions) in arch.functions.iter_mut().enumerate() {
+                let path = &arch.modules[module].path;
+                for (function, f) in functions.iter_mut().enumerate() {
+                    // Each only once: not again when the view is read again
+                    // with nothing new, nor while it's being asked about.
+                    let (Some(at), Callers::ByName(None)) = (&f.at, &f.callers) else {
+                        continue;
+                    };
+                    match server(path) {
+                        Ok(name) => {
+                            f.callers = Callers::Asking(name);
+                            queries.push(CallQuery {
+                                job,
+                                view,
+                                module,
+                                function,
+                                path: path.clone(),
+                                at: at.clone(),
+                            });
+                        }
+                        Err(why) => f.callers = Callers::ByName(Some(why)),
+                    }
+                }
+            }
+        }
+        queries
+    }
+
+    /// A language server's answer about `query`'s function: the files
+    /// referring to it, relative to the working folder, which become its
+    /// callers; or why there's no answer, which leaves the ones found by
+    /// name.
+    pub fn finish_calls(
+        &mut self,
+        query: &CallQuery,
+        answer: Result<(String, Vec<String>), String>,
+    ) {
+        if query.job != self.arch.job {
+            return;
+        }
+        let ArchState::Ready(views) = &mut self.arch.state else {
+            return;
+        };
+        let Some(arch) = views.get_mut(query.view).map(|v| &mut v.arch) else {
+            return;
+        };
+        let modules: Vec<usize> = match &answer {
+            Ok((_, paths)) => {
+                let mut found: Vec<usize> = paths
+                    .iter()
+                    .filter_map(|p| {
+                        arch.modules
+                            .iter()
+                            .position(|m| &m.path == p && m.status != ModuleStatus::Removed)
+                    })
+                    .filter(|&m| m != query.module)
+                    .collect();
+                found.sort_unstable();
+                found.dedup();
+                found
+            }
+            Err(_) => Vec::new(),
+        };
+        let Some(f) = arch
+            .functions
+            .get_mut(query.module)
+            .and_then(|fs| fs.get_mut(query.function))
+        else {
+            return;
+        };
+        match answer {
+            Ok((server, _)) => {
+                f.used_by = modules;
+                f.callers = Callers::Resolved(server);
+            }
+            Err(why) => f.callers = Callers::ByName(Some(why)),
         }
     }
 
@@ -349,6 +486,7 @@ impl App {
         match action {
             ArchAction::NextView => return self.cycle_view(true),
             ArchAction::PrevView => return self.cycle_view(false),
+            ArchAction::ToggleFunctions => return self.toggle_functions(),
             _ => {}
         }
         if self.arch.focus.is_some() {
@@ -363,7 +501,7 @@ impl App {
             let Some(from) = app.arch.selected_box() else {
                 return;
             };
-            if let Some((_, _, bands)) = &app.arch.bands {
+            if let Some((_, _, _, bands)) = &app.arch.bands {
                 let to = bands.step(from, dx, dy);
                 app.arch.selected = Some(bands.boxes[to].module);
             }
@@ -390,7 +528,10 @@ impl App {
                 self.arch.scroll = 0;
                 self.message = Some(format!("Showing {}", self.arch.filter.describe()));
             }
-            ArchAction::Back | ArchAction::NextView | ArchAction::PrevView => {}
+            ArchAction::Back
+            | ArchAction::NextView
+            | ArchAction::PrevView
+            | ArchAction::ToggleFunctions => {}
             ArchAction::Close => self.arch.open = false,
         }
     }
@@ -400,10 +541,26 @@ impl App {
             return;
         };
         let (users, uses) = self.arch.columns(focus.center);
+        let fns = self.arch.functions_of(focus.center);
+        let functions = fns.len();
+        // Across the gap, onto what's joined to the highlighted one: from a
+        // function to the first module calling it, and back.
+        let first_user = self
+            .arch
+            .selected_function()
+            .and_then(|f| users.iter().position(|u| fns[f].used_by.contains(u)))
+            .unwrap_or(0);
+        let first_called = match (focus.column, users.get(focus.row)) {
+            (Column::UsedBy, Some(user)) => fns
+                .iter()
+                .position(|f| f.used_by.contains(user))
+                .unwrap_or(0),
+            _ => 0,
+        };
         let side_len = |column| match column {
             Column::UsedBy => users.len(),
             Column::Uses => uses.len(),
-            Column::Center => 1,
+            Column::Center => functions.max(1),
         };
         let mut next = focus.clone();
         match action {
@@ -417,7 +574,11 @@ impl App {
                     Column::Center if !users.is_empty() => Column::UsedBy,
                     other => other,
                 };
-                next.row = 0;
+                next.row = if focus.column == Column::Center {
+                    first_user
+                } else {
+                    0
+                };
             }
             ArchAction::Right => {
                 next.column = match focus.column {
@@ -425,7 +586,11 @@ impl App {
                     Column::Center if !uses.is_empty() => Column::Uses,
                     other => other,
                 };
-                next.row = 0;
+                next.row = if focus.column == Column::UsedBy {
+                    first_called
+                } else {
+                    0
+                };
             }
             ArchAction::Enter => match self.arch.focused() {
                 Some(m) if focus.column != Column::Center => {
@@ -434,11 +599,17 @@ impl App {
                     next.column = Column::Center;
                     next.row = 0;
                 }
-                _ => return self.open_module_diff(Some(focus.center)),
+                _ => match self.arch.selected_function() {
+                    Some(f) => return self.open_function_diff(focus.center, f),
+                    None => return self.open_module_diff(Some(focus.center)),
+                },
             },
             ArchAction::OpenDiff => return self.open_module_diff(self.arch.focused()),
             ArchAction::ToggleReviewed => return self.toggle_module_reviewed(self.arch.focused()),
-            ArchAction::Filter | ArchAction::NextView | ArchAction::PrevView => {}
+            ArchAction::Filter
+            | ArchAction::NextView
+            | ArchAction::PrevView
+            | ArchAction::ToggleFunctions => {}
             ArchAction::Back => match next.back.pop() {
                 Some(previous) => {
                     next.center = previous;
@@ -455,10 +626,23 @@ impl App {
                 return;
             }
         }
-        if next.column == Column::Center {
+        if next.column == Column::Center && functions == 0 {
             next.row = 0;
         }
         self.arch.focus = Some(next);
+    }
+
+    /// `s`: shows or hides the functions the review touches, in the boxes.
+    fn toggle_functions(&mut self) {
+        self.arch.hide_functions = !self.arch.hide_functions;
+        self.message = Some(
+            if self.arch.hide_functions {
+                "Functions hidden · s shows them"
+            } else {
+                "Showing the functions the review touches · s hides them"
+            }
+            .to_string(),
+        );
     }
 
     /// Back from the focus view to the bands, on the module it was centred on.
@@ -544,6 +728,75 @@ impl App {
         }
     }
 
+    /// `Enter` on a function in the focus view: its first change in the
+    /// diff, or, when the review changes none of its lines (a new
+    /// file's), its first line the diff shows.
+    fn open_function_diff(&mut self, module: usize, function: usize) {
+        let Some(f) = self
+            .arch
+            .arch()
+            .and_then(|a| a.functions.get(module)?.get(function))
+            .cloned()
+        else {
+            return;
+        };
+        let within = |no: Option<u32>, lines: Option<(u32, u32)>| matches!((no, lines), (Some(n), Some((a, b))) if a <= n && n <= b);
+        let mut changed = None;
+        let mut shown = None;
+        'files: for file in self.module_files(module) {
+            for hunk in 0..self.diff.files[file].hunks.len() {
+                for (i, l) in self.hunk(file, hunk).lines.iter().enumerate() {
+                    let at = Some((file, hunk, i));
+                    match l.kind {
+                        LineKind::Added if within(l.new_no, f.new_lines) => changed = at,
+                        LineKind::Removed if within(l.old_no, f.old_lines) => changed = at,
+                        LineKind::Context if shown.is_none() && within(l.new_no, f.new_lines) => {
+                            shown = at
+                        }
+                        _ => {}
+                    }
+                    if changed.is_some() {
+                        break 'files;
+                    }
+                }
+            }
+        }
+        let Some((file, hunk, line)) = changed.or(shown) else {
+            self.message = Some(format!("{} isn't in the diff", f.name));
+            return;
+        };
+        self.arch.selected = Some(module);
+        self.arch.open = false;
+        self.unfold_hunk(file, hunk);
+        self.rebuild_rows();
+        // On the line, or on its hunk when the line is folded away, as
+        // plumbing is.
+        let stops = self.stops(
+            |row| match *row {
+                Row::Line {
+                    file: f,
+                    hunk: h,
+                    line: l,
+                } => (f, h, l) == (file, hunk, line),
+                _ => false,
+            },
+            |_| false,
+        );
+        let stops = if stops.is_empty() {
+            self.stops(
+                |row| matches!(*row, Row::Hunk { file: f, hunk: h } if (f, h) == (file, hunk)),
+                |_| false,
+            )
+        } else {
+            stops
+        };
+        if let Some(&(page, row)) = stops.first() {
+            self.open_page(page, row);
+            self.column = 0;
+            self.scroll = row.saturating_sub(self.viewport_height / 2);
+        }
+    }
+
     /// `r`: marks all of a module's changes reviewed, or all not.
     fn toggle_module_reviewed(&mut self, module: Option<usize>) {
         let Some(module) = module else {
@@ -571,9 +824,14 @@ mod tests {
     use crate::arch::{Config, Snapshot};
 
     /// `src/a.py` uses `src/b.py`, which uses `lib/c.py`; the review
-    /// changes `a` and `b`.
+    /// changes `a` and `b`: in `b`, `send`, which `a` calls, and a new
+    /// `other`.
     fn app_with_arch() -> App {
-        let mut app = app_with(vec![file("src/a.py", &[2]), file("src/b.py", &[1, 1])]);
+        // `b`'s hunks: `send`'s new body, and `other`.
+        let mut app = app_with(vec![
+            file("src/a.py", &[2]),
+            file_at("src/b.py", &[(3, "    return 2"), (5, "def other():")]),
+        ]);
         let config = Config::parse(
             "[[layer]]\nname='App'\nposition=1\npaths=['src/**']\n[[layer]]\nname='Lib'\nposition=2\npaths=['lib/**']\n",
         )
@@ -591,8 +849,11 @@ mod tests {
         };
         let arch = Arch::compare(
             &config,
-            &snapshot("import b\n", "import c\n"),
-            &snapshot("import b\nx = 1\n", "import c\ny = 2\n"),
+            &snapshot("import b\n", "import c\ndef send(x):\n    return 1\n"),
+            &snapshot(
+                "import b\nb.send(1)\n",
+                "import c\ndef send(x):\n    return 2\n\ndef other():\n    pass\n",
+            ),
             &BTreeMap::new(),
         );
         app.update(super::super::Action::OpenArch);
@@ -629,7 +890,7 @@ mod tests {
         assert_eq!(
             app.arch
                 .selected_box()
-                .map(|b| app.arch.bands.as_ref().unwrap().2.boxes[b].tier),
+                .map(|b| app.arch.bands.as_ref().unwrap().3.boxes[b].tier),
             Some(0)
         );
     }
@@ -685,6 +946,150 @@ mod tests {
             app.message.as_deref(),
             Some("c isn't changed in this review")
         );
+    }
+
+    #[test]
+    fn functions_show_in_the_boxes_and_the_focus_walks_them() {
+        let mut app = app_with_arch();
+        let bands = &app.arch.bands.as_ref().unwrap().3;
+        let heights: Vec<u16> = bands.boxes.iter().map(|b| b.height).collect();
+        // `a` defines nothing; `b` lists `send` and `other`.
+        assert_eq!(
+            heights,
+            [
+                layout::BOX_HEIGHT,
+                layout::BOX_HEIGHT + 2,
+                layout::BOX_HEIGHT
+            ]
+        );
+        app.arch_action(ArchAction::Right);
+        app.arch_action(ArchAction::Enter);
+        let b = app.arch.focus.as_ref().unwrap().center;
+        let names: Vec<&str> = app
+            .arch
+            .functions_of(b)
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["send", "other"]);
+        assert_eq!(app.arch.selected_function(), Some(0));
+        app.arch_action(ArchAction::Down);
+        assert_eq!(app.arch.selected_function(), Some(1));
+        app.arch_action(ArchAction::Down);
+        assert_eq!(app.arch.selected_function(), Some(1));
+        // From `send`, across to the module calling it, and back onto it.
+        app.arch_action(ArchAction::Up);
+        app.arch_action(ArchAction::Left);
+        assert_eq!(label(&app, app.arch.focused()), "a");
+        app.arch_action(ArchAction::Right);
+        assert_eq!(app.arch.selected_function(), Some(0));
+        assert_eq!(
+            app.arch.functions_of(b)[0]
+                .used_by
+                .iter()
+                .map(|&m| label(&app, Some(m)))
+                .collect::<Vec<_>>(),
+            ["a"]
+        );
+        // `s` hides them, and the boxes shrink back.
+        app.arch_action(ArchAction::ToggleFunctions);
+        assert!(app.arch.functions_of(b).is_empty());
+        assert_eq!(app.arch.selected_function(), None);
+        app.arch_action(ArchAction::Close);
+        app.arch.bands(80);
+        let bands = &app.arch.bands.as_ref().unwrap().3;
+        assert!(bands.boxes.iter().all(|b| b.height == layout::BOX_HEIGHT));
+    }
+
+    #[test]
+    fn a_language_servers_references_replace_the_callers_found_by_name() {
+        let mut app = app_with_arch();
+        let b = 1;
+        let queries = app.call_queries(|path| {
+            if path.ends_with(".py") {
+                Ok("pyright".to_string())
+            } else {
+                Err("no server".to_string())
+            }
+        });
+        // `send` and `other` in `b`; `a` defines nothing.
+        assert_eq!(queries.len(), 2);
+        let send = &queries[0];
+        assert_eq!((send.module, send.function), (b, 0));
+        assert_eq!(send.at.line, 1);
+        assert_eq!(&send.at.text[send.at.column..send.at.column + 4], "send");
+        let functions = |app: &App| app.arch.arch().unwrap().functions[b].clone();
+        assert_eq!(
+            functions(&app)[0].callers,
+            Callers::Asking("pyright".into())
+        );
+        assert!(
+            app.call_queries(|_| Ok("x".into())).is_empty(),
+            "asked once"
+        );
+
+        // The server finds `send` only in its own file and `lib/c.py`.
+        app.finish_calls(
+            send,
+            Ok(("pyright".into(), vec!["src/b.py".into(), "lib/c.py".into()])),
+        );
+        let send_now = &functions(&app)[0];
+        assert_eq!(send_now.callers, Callers::Resolved("pyright".into()));
+        assert_eq!(
+            send_now
+                .used_by
+                .iter()
+                .map(|&m| label(&app, Some(m)))
+                .collect::<Vec<_>>(),
+            ["c"]
+        );
+        // No answer keeps the names, saying why.
+        app.finish_calls(&queries[1], Err("pyright stopped".into()));
+        assert_eq!(
+            functions(&app)[1].callers,
+            Callers::ByName(Some("pyright stopped".into()))
+        );
+        // An answer about an older read is dropped.
+        let mut old = queries[0].clone();
+        old.job += 100;
+        app.finish_calls(&old, Ok(("pyright".into(), Vec::new())));
+        assert_eq!(functions(&app)[0].used_by.len(), 1);
+    }
+
+    #[test]
+    fn enter_on_a_function_opens_its_change_and_o_the_files() {
+        let mut app = app_with_arch();
+        app.arch_action(ArchAction::Right);
+        app.arch_action(ArchAction::Enter);
+        app.arch_action(ArchAction::Down);
+        // `other`, in `b`'s second hunk.
+        app.arch_action(ArchAction::Enter);
+        assert!(!app.arch.open);
+        assert_eq!(
+            app.current_row(),
+            Some(Row::Line {
+                file: 1,
+                hunk: 1,
+                line: 0
+            })
+        );
+        app.update(super::super::Action::OpenArch);
+        assert!(app.arch.focus.is_some(), "back where it was left");
+        app.arch_action(ArchAction::Up);
+        app.arch_action(ArchAction::Enter);
+        assert_eq!(
+            app.current_row(),
+            Some(Row::Line {
+                file: 1,
+                hunk: 0,
+                line: 0
+            })
+        );
+        // `o` still opens the file's first change.
+        app.update(super::super::Action::OpenArch);
+        app.arch_action(ArchAction::Down);
+        app.arch_action(ArchAction::OpenDiff);
+        assert_eq!(app.current_row().and_then(Row::hunk), Some(0));
     }
 
     /// A server view the review changes one module of, and a client view it
