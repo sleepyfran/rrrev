@@ -4,7 +4,7 @@
 //! diff where it was.
 
 use super::column::Caret;
-use super::{Action, App, Effect, Row};
+use super::{Action, App, Effect, Focus, Row};
 use crate::app::find_matches;
 use crate::diff::{FileDiff, LineKind, Side, Source};
 
@@ -231,6 +231,22 @@ impl App {
     }
 
     /// Keys while the file view is open; those it has no use for do nothing.
+    /// A key pressed while the sidebar has focus over the file view. Picking
+    /// another file closes the file view and carries on as usual (the action
+    /// is handed back); `Enter` and `Esc` go back to the file.
+    pub(super) fn sidebar_action_in_file_view(&mut self, action: Action) -> Option<Action> {
+        match super::navigation::sidebar_action(action, self.compact) {
+            Action::FocusDiff | Action::Cancel | Action::Quit => self.focus = Focus::Diff,
+            Action::ToggleHelp => self.help_scroll = Some(0),
+            next @ (Action::NextFile(_) | Action::PrevFile(_)) => {
+                self.file_view = None;
+                return Some(next);
+            }
+            _ => {}
+        }
+        None
+    }
+
     pub(super) fn update_file_view(&mut self, action: Action) {
         let half = self.half_page().unsigned_abs();
         let height = self.viewport_height;
@@ -480,6 +496,38 @@ mod tests {
         assert_eq!(contents[1], "    new();");
         // The file view stays open for when Neovim quits.
         assert!(app.file_view.is_some());
+    }
+
+    #[test]
+    fn tab_moves_focus_to_the_sidebar_and_back() {
+        let mut app = sample_app();
+        app.show_sidebar = true;
+        app.cursor = 4;
+        app.update(Action::Select);
+        app.update(Action::ToggleFocus);
+        assert_eq!(app.focus, Focus::Sidebar);
+        // Keys no longer move the caret.
+        let line = app.file_view.as_ref().unwrap().caret.line;
+        app.update(Action::HalfPageDown);
+        assert_eq!(app.file_view.as_ref().unwrap().caret.line, line);
+        // Enter hands focus back to the file.
+        app.update(Action::Select);
+        assert_eq!(app.focus, Focus::Diff);
+        assert!(app.file_view.is_some());
+        app.update(Action::ToggleFocus);
+        app.update(Action::ToggleFocus);
+        assert_eq!(app.focus, Focus::Diff);
+    }
+
+    #[test]
+    fn picking_another_file_from_the_sidebar_closes_the_file_view() {
+        let mut app = sample_app();
+        app.show_sidebar = true;
+        app.cursor = 4;
+        app.update(Action::Select);
+        app.update(Action::ToggleFocus);
+        app.update(Action::Down(1));
+        assert!(app.file_view.is_none());
     }
 
     #[test]

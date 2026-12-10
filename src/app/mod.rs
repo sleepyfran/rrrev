@@ -354,9 +354,20 @@ impl App {
             self.update_references(action);
             return;
         }
+        let mut action = action;
         if self.file_view.is_some() {
-            self.update_file_view(action);
-            return;
+            if self.focus == Focus::Diff || matches!(action, Action::ToggleFocus) {
+                if matches!(action, Action::ToggleFocus) {
+                    self.toggle_focus();
+                } else {
+                    self.update_file_view(action);
+                }
+                return;
+            }
+            match self.sidebar_action_in_file_view(action) {
+                Some(next) => action = next,
+                None => return,
+            }
         }
         if self.theme_picker.is_some() {
             self.update_theme_picker(action);
