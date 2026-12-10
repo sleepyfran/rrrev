@@ -111,8 +111,9 @@ impl App {
         fresh.show_removals = self.show_removals;
         fresh.interdiff = self.interdiff;
         fresh.stack_order = self.stack_order;
-        fresh.set_arch_config(self.arch_config.take());
+        // Before the config, which splits the stack by it.
         fresh.by_layer = self.by_layer;
+        fresh.set_arch_config(self.arch_config.take());
         fresh.source_generation = self.source_generation;
         fresh.switching = self.switching;
         fresh.search = self.search.take();

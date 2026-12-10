@@ -1,6 +1,7 @@
-//! The files list by layer (`L`): the changed files grouped under the
-//! layers `.rrrev/arch.toml` names, top layer first, without opening the
-//! architecture view. Only there when the project has that file.
+//! The files by layer (`L`): the changed files grouped under the layers
+//! `.rrrev/arch.toml` names, top layer first, without opening the
+//! architecture view. In a stack, each stack layer splits into them
+//! instead. Only there when the project has that file.
 
 use super::{App, View};
 use crate::arch::Project;
@@ -15,12 +16,12 @@ pub struct LayerGroup {
 /// What a file outside every layer goes under.
 const NO_LAYER: &str = "Outside the layers";
 
-/// The diff's files under the layers they belong to, in the order the
-/// config draws them. A file goes to the first view that has it in a
-/// layer; layers with no changed files are left out, and files in none go
-/// last.
+/// The files, given as `(index, path)`, under the layers they belong to, in
+/// the order the config draws them. A file goes to the first view that has
+/// it in a layer; layers with no changed files are left out, and files in
+/// none go last.
 pub fn group_files<'a>(
-    paths: impl IntoIterator<Item = &'a str>,
+    paths: impl IntoIterator<Item = (usize, &'a str)>,
     project: &Project,
 ) -> Vec<LayerGroup> {
     let named = project.views.len() > 1;
@@ -39,7 +40,7 @@ pub fn group_files<'a>(
         })
         .collect();
     let mut outside = Vec::new();
-    for (file, path) in paths.into_iter().enumerate() {
+    for (file, path) in paths {
         let mut first = 0;
         let found = project.views.iter().find_map(|view| {
             let at = view.config.layer_of(path).map(|layer| first + layer);
@@ -67,8 +68,16 @@ impl App {
     pub fn set_arch_config(&mut self, project: Option<Project>) {
         self.layer_groups = project
             .as_ref()
-            .map(|p| group_files(self.diff.files.iter().map(|f| f.path()), p));
+            .map(|p| group_files(self.diff.files.iter().map(|f| f.path()).enumerate(), p));
         self.arch_config = project;
+        if self.is_stack() {
+            self.place_plan();
+        }
+    }
+
+    /// The config the stack splits its layers by, while `L` is on.
+    pub(super) fn stack_split(&self) -> Option<&Project> {
+        self.arch_config.as_ref().filter(|_| self.by_layer)
     }
 
     /// Whether the project has layers to group the files by.
@@ -76,10 +85,14 @@ impl App {
         self.layer_groups.is_some()
     }
 
-    /// The layers the files list shows, when it's grouped by them.
+    /// The layers the files list shows, when it's grouped by them. Never in
+    /// a stack, where the same path can come once per stack layer: there the
+    /// stack view does the grouping.
     pub fn file_groups(&self) -> Option<&[LayerGroup]> {
         match &self.layer_groups {
-            Some(groups) if self.by_layer && self.view == View::Files => Some(groups),
+            Some(groups) if self.by_layer && self.view == View::Files && !self.is_stack() => {
+                Some(groups)
+            }
             _ => None,
         }
     }
@@ -115,13 +128,18 @@ impl App {
     }
 
     /// `L`: the files list grouped by layer, or flat again. From the plan
-    /// or the stack, it goes to the files list grouped.
+    /// it goes to the files list grouped. In a stack it splits each stack
+    /// layer into the files' layers, or puts it back whole.
     pub(super) fn toggle_by_layer(&mut self) {
         if !self.has_layers() {
             self.message = Some(format!(
                 "No {} here to group the files by layer",
                 crate::arch::config::PATH
             ));
+            return;
+        }
+        if self.is_stack() {
+            self.toggle_stack_split();
             return;
         }
         if self.view != View::Files {
@@ -135,6 +153,28 @@ impl App {
                 "Files by layer"
             } else {
                 "Files as they come"
+            }
+            .to_string(),
+        );
+    }
+
+    fn toggle_stack_split(&mut self) {
+        let by_layer = self.view != View::Stack || !self.by_layer;
+        self.reland(|app| {
+            app.by_layer = by_layer;
+            app.place_plan();
+        });
+        if self.view != View::Stack {
+            self.show_view(View::Stack);
+            if self.view != View::Stack {
+                return;
+            }
+        }
+        self.message = Some(
+            if self.by_layer {
+                "Each stack layer by the files' layers (a planned one keeps its plan)"
+            } else {
+                "Each stack layer whole"
             }
             .to_string(),
         );
@@ -183,7 +223,7 @@ paths = ["src/core/**"]
             [
                 ("ui", &[2][..]),
                 ("core", &[0, 3][..]),
-                ("Not in a layer", &[1][..])
+                (NO_LAYER, &[1][..])
             ]
         );
     }
@@ -208,7 +248,7 @@ paths = ["client/**"]
 "#,
         )
         .unwrap();
-        let groups = group_files(["client/x.ts", "server/y.rs"], &project);
+        let groups = group_files([(0, "client/x.ts"), (1, "server/y.rs")], &project);
         let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(titles, ["server › api", "client › pages"]);
     }
@@ -280,5 +320,111 @@ paths = ["client/**"]
         let groups = app.file_groups().unwrap();
         assert_eq!(groups[0].files, [0]);
         assert_eq!(groups[1].files, [1]);
+    }
+
+    fn layered_stack() -> App {
+        let diff = crate::diff::Diff::sectioned(vec![
+            (
+                "#1 core".into(),
+                String::new(),
+                vec![file("src/core/a.rs", &[1])],
+            ),
+            (
+                "#2 both".into(),
+                String::new(),
+                vec![
+                    file("src/core/a.rs", &[1]),
+                    file("README.md", &[1]),
+                    file("src/ui/b.rs", &[2]),
+                ],
+            ),
+        ]);
+        let mut app = App::new(String::new(), diff, Default::default());
+        app.set_arch_config(Some(Project::parse(CONFIG).unwrap()));
+        app
+    }
+
+    /// Each stack page's layer, group and title.
+    fn stack_shape(app: &App) -> Vec<(usize, Option<usize>, &str)> {
+        app.stack
+            .iter()
+            .map(|p| {
+                let place = p.place.unwrap();
+                (place.layer, place.group.map(|(i, _)| i), p.title.as_str())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn in_a_stack_splits_each_layer_by_the_files_layers() {
+        let mut app = layered_stack();
+        assert_eq!(app.view, View::Stack);
+        assert_eq!(
+            stack_shape(&app),
+            [(0, None, "#1 core"), (1, None, "#2 both")]
+        );
+
+        app.update(Action::ToggleByLayer);
+        assert_eq!(app.view, View::Stack);
+        assert_eq!(
+            stack_shape(&app),
+            [
+                (0, Some(0), "core"),
+                (1, Some(0), "ui"),
+                (1, Some(1), "core"),
+                (1, Some(2), NO_LAYER),
+            ]
+        );
+        assert_eq!(app.stack[1].hunks, [(3, 0)]);
+        // The files list stays flat: the stack does the grouping.
+        assert!(app.file_groups().is_none());
+
+        app.update(Action::ToggleByLayer);
+        assert_eq!(
+            stack_shape(&app),
+            [(0, None, "#1 core"), (1, None, "#2 both")]
+        );
+    }
+
+    #[test]
+    fn in_a_stack_keeps_the_cursor_on_its_file() {
+        let mut app = layered_stack();
+        app.update(Action::NextLayer(1));
+        app.update(Action::Bottom);
+        assert_eq!(app.page, 1);
+        let row = app.current_row();
+        assert_eq!(app.current_file(), Some(3));
+        // On the same line, in the split layer's "ui" page.
+        app.update(Action::ToggleByLayer);
+        assert_eq!(app.current_row(), row);
+        assert_eq!(app.page, 1);
+        app.update(Action::ToggleByLayer);
+        assert_eq!(app.current_row(), row);
+        assert_eq!(app.page, 1);
+    }
+
+    #[test]
+    fn in_a_stack_goes_back_to_the_stack_from_the_files() {
+        let mut app = layered_stack();
+        app.update(Action::ShowView(View::Files));
+        app.update(Action::ToggleByLayer);
+        assert_eq!(app.view, View::Stack);
+        assert!(app.by_layer);
+        assert_eq!(app.stack.len(), 4);
+    }
+
+    #[test]
+    fn in_a_stack_survives_a_reload() {
+        let mut app = layered_stack();
+        app.update(Action::ToggleByLayer);
+        app.reload_diff(crate::diff::Diff::sectioned(vec![(
+            "#1 both".into(),
+            String::new(),
+            vec![file("src/ui/b.rs", &[1]), file("src/core/a.rs", &[1])],
+        )]));
+        assert_eq!(
+            stack_shape(&app),
+            [(0, Some(0), "ui"), (0, Some(1), "core")]
+        );
     }
 }

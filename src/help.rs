@@ -269,7 +269,7 @@ pub const SECTIONS: &[Section] = &[
             ("gp / gf", "the plan / the files"),
             (
                 "L",
-                "the files list grouped by the layers in .rrrev/arch.toml, top layer first, or as they come again; ]f / [f and ]u / [u follow it. Only with that file",
+                "the files list grouped by the layers in .rrrev/arch.toml, top layer first, or as they come again; ]f / [f and ]u / [u follow it. In a stack, each stack layer split into those layers, or whole again; a planned one keeps its plan. Only with that file",
             ),
             (
                 "T   :theme",

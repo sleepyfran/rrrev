@@ -1222,8 +1222,9 @@ fn render_plan_sidebar(
     (outer, entries)
 }
 
-/// The stack, a line per layer. A layer the organizer planned lists its
-/// groups under it, and those are the pages; any other layer is one itself.
+/// The stack, a line per layer. A layer the organizer planned, or that `L`
+/// split by the files' layers, lists its groups under it, and those are the
+/// pages; any other layer is one itself.
 fn render_stack_sidebar(
     frame: &mut Frame,
     area: Rect,
@@ -1254,7 +1255,8 @@ fn render_stack_sidebar(
             items.push(Item::Group { page, index });
         }
     }
-    let (outer, inner) = sidebar_frame(frame, area, app, "Stack", items.len(), popup, None);
+    let toggle = app.has_layers().then(|| layer_toggle(app));
+    let (outer, inner) = sidebar_frame(frame, area, app, "Stack", items.len(), popup, toggle);
     let focused = app.focus == Focus::Sidebar;
     let height = inner.height as usize;
     let page_of = |item: &Item| match *item {
@@ -1360,7 +1362,8 @@ fn render_files_sidebar(
             .collect(),
         None => (0..app.diff.files.len()).map(Item::File).collect(),
     };
-    let toggle = app.has_layers().then(|| layer_toggle(app));
+    // In a stack the stack list carries the switch.
+    let toggle = (app.has_layers() && !app.is_stack()).then(|| layer_toggle(app));
     let (outer, inner) = sidebar_frame(frame, area, app, "Files", items.len(), popup, toggle);
     let focused = app.focus == Focus::Sidebar;
     let height = inner.height as usize;
@@ -1401,7 +1404,8 @@ fn render_files_sidebar(
     (outer, entries)
 }
 
-/// The `L` switch in the files list's title, ticked while it groups by layer.
+/// The `L` switch in the files or stack list's title, ticked while it
+/// groups by layer.
 fn layer_toggle(app: &App) -> Line<'static> {
     let (mark, style) = if app.by_layer {
         ("[x]", Style::new().fg(app.palette.cyan))

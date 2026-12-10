@@ -9,7 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
+use super::layers::group_files;
 use super::{App, Effect, Row, View};
+use crate::arch::Project;
 use crate::diff::{Diff, HunkId};
 use crate::organizer::{OrganizeRequest, Plan};
 
@@ -103,14 +105,23 @@ fn resolve_in(plan: &Plan, diff: &Diff, files: Range<usize>) -> Vec<PlanPage> {
 }
 
 /// The stack view's pages, layer by layer: a layer the plan covers as its
-/// groups, any other as a single page of its hunks. Layers with nothing to
-/// review are left out.
-pub(super) fn stack_pages(diff: &Diff, plan: Option<&Plan>) -> Vec<PlanPage> {
+/// groups, any other as a single page of its hunks, or with `split` as one
+/// page per layer of `.rrrev/arch.toml` its files are in. Layers with
+/// nothing to review are left out.
+pub(super) fn stack_pages(
+    diff: &Diff,
+    plan: Option<&Plan>,
+    split: Option<&Project>,
+) -> Vec<PlanPage> {
     let mut pages = Vec::new();
     for (layer, section) in diff.sections.iter().enumerate() {
         let planned = plan
             .map(|p| resolve_in(p, diff, section.files.clone()))
             .unwrap_or_default();
+        let planned = match (planned.is_empty(), split) {
+            (true, Some(project)) => split_section(diff, section.files.clone(), project),
+            _ => planned,
+        };
         if planned.is_empty() {
             let hunks: Vec<_> = section
                 .files
@@ -137,6 +148,24 @@ pub(super) fn stack_pages(diff: &Diff, plan: Option<&Plan>) -> Vec<PlanPage> {
         }));
     }
     pages
+}
+
+/// The hunks of `files` as one page per layer of `project` they're in.
+fn split_section(diff: &Diff, files: Range<usize>, project: &Project) -> Vec<PlanPage> {
+    group_files(files.map(|f| (f, diff.files[f].path())), project)
+        .into_iter()
+        .map(|group| PlanPage {
+            title: group.title,
+            rationale: String::new(),
+            hunks: group
+                .files
+                .iter()
+                .flat_map(|&f| (0..diff.files[f].hunks.len()).map(move |h| (f, h)))
+                .collect(),
+            place: None,
+        })
+        .filter(|page| !page.hunks.is_empty())
+        .collect()
 }
 
 impl App {
@@ -257,7 +286,7 @@ impl App {
     /// Rebuilds the plan and stack pages from the saved plan.
     pub(super) fn place_plan(&mut self) {
         if self.is_stack() {
-            self.stack = stack_pages(&self.diff, self.review.plan());
+            self.stack = stack_pages(&self.diff, self.review.plan(), self.stack_split());
             self.plan.clear();
         } else {
             self.plan = self
@@ -539,6 +568,12 @@ impl App {
     /// Switches view, keeping the cursor on the same row when the new view
     /// shows it, or on the same file otherwise.
     pub(super) fn set_view(&mut self, view: View) {
+        self.reland(|app| app.view = view);
+    }
+
+    /// Runs `change`, which can change the view or its pages, then puts the
+    /// cursor back on the same row if it's still shown, or on the same file.
+    pub(super) fn reland(&mut self, change: impl FnOnce(&mut App)) {
         let current = self.current_row();
         let file = match current {
             Some(Row::Group { group, .. }) => self
@@ -548,7 +583,7 @@ impl App {
                 .map(|&(f, _)| f),
             row => row.and_then(Row::file),
         };
-        self.view = view;
+        change(self);
         let find = |row: Row| {
             (0..self.page_count()).find_map(|p| {
                 self.page_rows(p)
