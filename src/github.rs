@@ -142,6 +142,7 @@ pub fn checkout(dir: &Path, selector: &str) -> Result<(PullRequest, PathBuf)> {
         .join("worktrees")
         .join(format!("pr-{}", view.number));
     check_out(&workdir, &worktree, &head)?;
+    copy_review_config(&workdir, &worktree)?;
 
     Ok((
         PullRequest {
@@ -283,6 +284,32 @@ fn check_out(workdir: &Path, worktree: &Path, commit: &str) -> Result<()> {
             &["worktree", "add", "--detach", "--quiet", &path, commit],
         )
         .with_context(|| format!("could not add a worktree at {path}"))?;
+    }
+    Ok(())
+}
+
+/// Copies the checkout's `.rrrev` folder (the architecture config, usually
+/// gitignored) into the pull request's worktree. A `.rrrev` already there,
+/// from the pull request itself or an earlier run, is left as it is.
+fn copy_review_config(workdir: &Path, worktree: &Path) -> Result<()> {
+    let (from, to) = (workdir.join(".rrrev"), worktree.join(".rrrev"));
+    if !from.is_dir() || to.exists() {
+        return Ok(());
+    }
+    copy_dir(&from, &to)
+        .with_context(|| format!("could not copy {} into the worktree", from.display()))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
     }
     Ok(())
 }
@@ -504,6 +531,25 @@ mod tests {
     use super::*;
     use crate::review::Verdict;
     use anyhow::anyhow;
+
+    #[test]
+    fn copies_the_review_config_unless_the_worktree_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (workdir, worktree) = (dir.path().join("main"), dir.path().join("pr"));
+        std::fs::create_dir_all(workdir.join(".rrrev/nested")).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(workdir.join(".rrrev/arch.toml"), "new").unwrap();
+        std::fs::write(workdir.join(".rrrev/nested/a.txt"), "a").unwrap();
+
+        copy_review_config(&workdir, &worktree).unwrap();
+        let read = |p: &str| std::fs::read_to_string(worktree.join(p)).unwrap();
+        assert_eq!(read(".rrrev/arch.toml"), "new");
+        assert_eq!(read(".rrrev/nested/a.txt"), "a");
+
+        std::fs::write(workdir.join(".rrrev/arch.toml"), "newer").unwrap();
+        copy_review_config(&workdir, &worktree).unwrap();
+        assert_eq!(read(".rrrev/arch.toml"), "new");
+    }
 
     fn slug(host: &str, owner: &str, name: &str) -> Option<RepoSlug> {
         Some(RepoSlug {
