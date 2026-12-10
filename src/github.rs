@@ -288,6 +288,62 @@ fn check_out(workdir: &Path, worktree: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
+/// What `cleanup` did with the pull request worktrees.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Cleanup {
+    /// Pull request numbers whose worktree was removed.
+    pub removed: Vec<u64>,
+    /// Those kept, with why.
+    pub kept: Vec<(u64, String)>,
+}
+
+/// Removes the worktrees `checkout` made. One with edits of your own is
+/// kept. The review itself (verdict and comments) lives elsewhere and stays.
+pub fn cleanup(dir: &Path) -> Result<Cleanup> {
+    let repo = Repository::discover(dir).context("not inside a git repository")?;
+    let common = repo.commondir().to_path_buf();
+    let root = common.join("rrrev").join("worktrees");
+    let mut done = Cleanup::default();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Ok(done);
+    };
+    let mut found: Vec<(u64, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let number = e.file_name().to_str()?.strip_prefix("pr-")?.parse().ok()?;
+            Some((number, e.path()))
+        })
+        .collect();
+    found.sort();
+    for (number, path) in found {
+        if path.join(".git").exists() && has_own_edits(&path)? {
+            done.kept
+                .push((number, "it has changes of your own".into()));
+            continue;
+        }
+        let target = path.to_string_lossy();
+        match git(&common, &["worktree", "remove", "--force", &target]) {
+            Ok(_) => done.removed.push(number),
+            Err(e) => done.kept.push((number, format!("{e:#}"))),
+        }
+    }
+    // Drops the registration of any folder that's already gone.
+    let _ = git(&common, &["worktree", "prune"]);
+    let _ = std::fs::remove_dir(&root);
+    Ok(done)
+}
+
+/// Whether `worktree` has edits beyond the `.rrrev` folder `checkout` copies in.
+fn has_own_edits(worktree: &Path) -> Result<bool> {
+    let out = git(
+        worktree,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .any(|l| !l.get(3..).unwrap_or("").starts_with(".rrrev/")))
+}
+
 /// Copies the checkout's `.rrrev` folder (the architecture config, usually
 /// gitignored) into the pull request's worktree. A `.rrrev` already there,
 /// from the pull request itself or an earlier run, is left as it is.
@@ -549,6 +605,57 @@ mod tests {
         std::fs::write(workdir.join(".rrrev/arch.toml"), "newer").unwrap();
         copy_review_config(&workdir, &worktree).unwrap();
         assert_eq!(read(".rrrev/arch.toml"), "new");
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        git(dir, args).unwrap();
+    }
+
+    #[test]
+    fn cleanup_removes_worktrees_but_keeps_ones_with_own_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        run_git(&main, &["init", "--quiet"]);
+        std::fs::write(main.join("a.txt"), "a").unwrap();
+        run_git(&main, &["add", "."]);
+        run_git(
+            &main,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "--quiet",
+                "-m",
+                "init",
+            ],
+        );
+        let root = main.join(".git/rrrev/worktrees");
+        for n in [1, 2] {
+            let path = root.join(format!("pr-{n}"));
+            check_out(&main, &path, "HEAD").unwrap();
+        }
+        std::fs::create_dir_all(root.join("pr-1/.rrrev")).unwrap();
+        std::fs::write(root.join("pr-1/.rrrev/arch.toml"), "x").unwrap();
+        std::fs::write(root.join("pr-2/a.txt"), "edited").unwrap();
+
+        let done = cleanup(&main).unwrap();
+        assert_eq!(done.removed, vec![1]);
+        assert_eq!(done.kept.len(), 1);
+        assert_eq!(done.kept[0].0, 2);
+        assert!(!root.join("pr-1").exists());
+        assert!(root.join("pr-2").exists());
+
+        assert_eq!(cleanup(&dir.path().join("main")).unwrap().removed.len(), 0);
+    }
+
+    #[test]
+    fn cleanup_with_no_worktrees_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git(dir.path(), &["init", "--quiet"]);
+        assert_eq!(cleanup(dir.path()).unwrap(), Cleanup::default());
     }
 
     fn slug(host: &str, owner: &str, name: &str) -> Option<RepoSlug> {

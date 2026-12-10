@@ -130,6 +130,11 @@ enum Mode {
         /// Its number, URL or branch. Without one, rrrev lists the open
         /// pull requests to pick from.
         pr: Option<String>,
+        /// Instead of reviewing, remove the worktrees earlier reviews left
+        /// behind. One with changes of your own is kept. Your comments and
+        /// verdicts stay.
+        #[arg(long, conflicts_with = "pr")]
+        cleanup: bool,
     },
     /// Turn languages' highlighting and outlines on or off, and list them.
     Lang {
@@ -230,7 +235,20 @@ fn main() -> Result<()> {
         Some(Mode::Branch { base }) => GitSource::branch(".", base)?,
         Some(Mode::Stack) => GitSource::stack(".")?,
         Some(Mode::Jj { revset }) => GitSource::jj(".", revset)?,
-        Some(Mode::Pr { pr }) => {
+        Some(Mode::Pr { cleanup: true, .. }) => {
+            let done = github::cleanup(Path::new("."))?;
+            for number in &done.removed {
+                println!("Removed the worktree for PR #{number}.");
+            }
+            for (number, why) in &done.kept {
+                println!("Kept the worktree for PR #{number}: {why}.");
+            }
+            if done.removed.is_empty() && done.kept.is_empty() {
+                println!("No pull request worktrees to remove.");
+            }
+            return Ok(());
+        }
+        Some(Mode::Pr { pr, .. }) => {
             let selector = match pr {
                 Some(pr) => pr,
                 None => match pick_pr()? {

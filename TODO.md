@@ -44,6 +44,9 @@
 - [x] `:comments` list of every comment, to jump to or delete from.
 - [ ] `]u` searches after the cursor, so when the cursor already sits on an unreviewed stop, the first `]u` moves past it.
 
+- [x] `rrrev pr --cleanup` removes the worktrees earlier `rrrev pr` runs left in `.git/rrrev/worktrees`, keeping any with changes of your own. The PR refs it fetched (`refs/rrrev/pr/N`) stay.
+- [ ] Offer to remove a PR's worktree once it is merged or closed, so `rrrev pr --cleanup` isn't needed by hand.
+
 - [x] Inside Rex, `Enter` in the file view opens Neovim in a floating window over rrrev instead of taking over the pane.
 
 ## Deferred on purpose
