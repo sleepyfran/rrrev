@@ -18,6 +18,7 @@ mod markdown;
 mod organizer;
 mod pr_picker;
 mod review;
+mod rex;
 mod text;
 mod theme;
 mod ui;
@@ -1144,6 +1145,13 @@ fn open_in_neovim(
     line: u32,
     column: usize,
 ) -> Result<()> {
+    // Inside Rex, Neovim floats over rrrev. If that fails, fall back to
+    // taking over the pane.
+    if let Some(pane) = rex::pane()
+        && rex::open_in_neovim(&pane, workdir, file, line, column).is_ok()
+    {
+        return Ok(());
+    }
     hand_over(
         terminal,
         Command::new("nvim")

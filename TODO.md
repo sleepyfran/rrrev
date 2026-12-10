@@ -42,6 +42,8 @@
 - [x] `:comments` list of every comment, to jump to or delete from.
 - [ ] `]u` searches after the cursor, so when the cursor already sits on an unreviewed stop, the first `]u` moves past it.
 
+- [x] Inside Rex, `Enter` in the file view opens Neovim in a floating window over rrrev instead of taking over the pane.
+
 ## Deferred on purpose
 
 - [ ] Have the app hand comments to an AI agent itself (a new `CommentSink` in `src/export.rs`). Left out so the harness and session stay yours: `Y` copies a brief to paste into one, and `rrrev --export md | claude -p "apply these review comments"` pipes them.
