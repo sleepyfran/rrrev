@@ -622,21 +622,24 @@ fn run(
                 if let Some(action) = keymap::input_action(key) {
                     app.update_input(action);
                 }
-            } else if app.show_verdict && app.help_scroll.is_none() {
+            } else if app.show_verdict && app.help_scroll.is_none() && app.theme_picker.is_none() {
                 // The verdict page has its own keys, but `?` still opens the help.
                 if let Some(action) = keymap::verdict_action(key) {
                     app.verdict_action(action);
                 } else if let Some(action) = keys.handle(key) {
                     app.update(action);
                 }
-            } else if app.arch.open && app.help_scroll.is_none() {
+            } else if app.arch.open && app.help_scroll.is_none() && app.theme_picker.is_none() {
                 // So does the architecture view.
                 if let Some(action) = keymap::arch_action(key) {
                     app.arch_action(action);
                 } else if let Some(action) = keys.handle(key) {
                     app.update(action);
                 }
-            } else if app.walkthrough.is_some() && app.help_scroll.is_none() {
+            } else if app.walkthrough.is_some()
+                && app.help_scroll.is_none()
+                && app.theme_picker.is_none()
+            {
                 // So does the walkthrough.
                 if let Some(action) = keymap::walkthrough_action(key) {
                     app.walkthrough_action(action);

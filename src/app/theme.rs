@@ -118,6 +118,19 @@ mod tests {
     }
 
     #[test]
+    fn takes_the_keys_over_the_architecture_view() {
+        let mut app = sample_app();
+        app.arch.open = true;
+        command(&mut app, "theme");
+        app.update(Action::Down(1));
+        assert_eq!(app.theme, &THEMES[1]);
+        app.update(Action::Cancel);
+        assert_eq!(app.theme_picker, None);
+        assert_eq!(app.theme, Theme::terminal());
+        assert!(app.arch.open);
+    }
+
+    #[test]
     fn the_os_mode_picks_the_variant() {
         let mut app = sample_app();
         command(&mut app, "theme gruvbox");

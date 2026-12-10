@@ -326,6 +326,11 @@ impl App {
             // nothing else gets through.
             return;
         }
+        // The picker sits on top of every view, so it takes the keys first.
+        if self.theme_picker.is_some() {
+            self.update_theme_picker(action);
+            return;
+        }
         if self.arch.open {
             // It has its own keys; the help, the command line and closing
             // get through.
@@ -368,10 +373,6 @@ impl App {
                 Some(next) => action = next,
                 None => return,
             }
-        }
-        if self.theme_picker.is_some() {
-            self.update_theme_picker(action);
-            return;
         }
         if self.comments_menu.is_some() {
             self.update_comments_menu(action);
