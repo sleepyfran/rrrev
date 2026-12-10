@@ -96,6 +96,8 @@ pub enum Action {
     ToggleInterdiff,
     /// `o`: in the change sets, the latest first, or layer by layer.
     ToggleChangeSetOrder,
+    /// `L`: the files list grouped by the architecture's layers, or flat.
+    ToggleByLayer,
     /// `O`: asks before the stack as it is now becomes what `I` lists
     /// change sets since.
     ResetOriginals,

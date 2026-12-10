@@ -268,6 +268,10 @@ pub const SECTIONS: &[Section] = &[
             ),
             ("gp / gf", "the plan / the files"),
             (
+                "L",
+                "the files list grouped by the layers in .rrrev/arch.toml, top layer first, or as they come again; ]f / [f and ]u / [u follow it. Only with that file",
+            ),
+            (
                 "T   :theme",
                 "pick a colour theme, shown as you move; Enter keeps it, Esc goes back. Its dark or light variant follows the OS",
             ),

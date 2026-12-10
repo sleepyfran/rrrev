@@ -17,8 +17,8 @@ use walkthrough::render_walkthrough;
 
 use crate::anim::{Animator, Popup};
 use crate::app::{
-    Answer, App, CommentTarget, FileView, Focus, LineStats, Mark, Mode, Progress, Row, View,
-    context_numbers, context_text, find_matches, is_above,
+    Answer, App, CommentTarget, FileView, Focus, LayerGroup, LineStats, Mark, Mode, Progress, Row,
+    View, context_numbers, context_text, find_matches, is_above,
 };
 use crate::diff::{FileStatus, LineKind, Side, scope};
 use crate::help;
@@ -1092,6 +1092,7 @@ fn sidebar_frame(
     title: &str,
     entries: usize,
     popup: bool,
+    toggle: Option<Line<'static>>,
 ) -> (Rect, Rect) {
     let p = app.palette;
     let focused = app.focus == Focus::Sidebar;
@@ -1130,6 +1131,10 @@ fn sidebar_frame(
                 .border_style(border_style)
                 .title(title),
         )
+    };
+    let block = match toggle {
+        Some(toggle) => block.title(toggle.right_aligned()),
+        None => block,
     };
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1172,7 +1177,7 @@ fn render_plan_sidebar(
     app: &App,
     popup: bool,
 ) -> (Rect, Vec<(usize, Rect)>) {
-    let (outer, inner) = sidebar_frame(frame, area, app, "Plan", app.plan.len(), popup);
+    let (outer, inner) = sidebar_frame(frame, area, app, "Plan", app.plan.len(), popup, None);
     let focused = app.focus == Focus::Sidebar;
     let height = inner.height as usize;
     let first = sidebar_start(Some(app.page), height);
@@ -1249,7 +1254,7 @@ fn render_stack_sidebar(
             items.push(Item::Group { page, index });
         }
     }
-    let (outer, inner) = sidebar_frame(frame, area, app, "Stack", items.len(), popup);
+    let (outer, inner) = sidebar_frame(frame, area, app, "Stack", items.len(), popup, None);
     let focused = app.focus == Focus::Sidebar;
     let height = inner.height as usize;
     let page_of = |item: &Item| match *item {
@@ -1334,56 +1339,52 @@ fn truncate_right(text: &str, width: usize) -> String {
     }
 }
 
+/// The files list: as they come, or under their layers once `L` groups
+/// them, which it offers only when the project has `.rrrev/arch.toml`.
 fn render_files_sidebar(
     frame: &mut Frame,
     area: Rect,
     app: &App,
     popup: bool,
 ) -> (Rect, Vec<(usize, Rect)>) {
-    let p = app.palette;
-    let (outer, inner) = sidebar_frame(frame, area, app, "Files", app.diff.files.len(), popup);
+    enum Item<'a> {
+        Layer(&'a LayerGroup),
+        File(usize),
+    }
+    let items: Vec<Item> = match app.file_groups() {
+        Some(groups) => groups
+            .iter()
+            .flat_map(|g| {
+                std::iter::once(Item::Layer(g)).chain(g.files.iter().map(|&f| Item::File(f)))
+            })
+            .collect(),
+        None => (0..app.diff.files.len()).map(Item::File).collect(),
+    };
+    let toggle = app.has_layers().then(|| layer_toggle(app));
+    let (outer, inner) = sidebar_frame(frame, area, app, "Files", items.len(), popup, toggle);
     let focused = app.focus == Focus::Sidebar;
     let height = inner.height as usize;
-    let selected = app.current_file();
+    let current = app.current_file();
+    let selected = items
+        .iter()
+        .position(|item| matches!(*item, Item::File(f) if Some(f) == current));
     let first = sidebar_start(selected, height);
+    // Files sit under their layer's name, a step in.
+    let indent = if app.file_groups().is_some() { 1 } else { 0 };
 
     let mut entries = Vec::new();
-    for (offset, (idx, file)) in app
-        .diff
-        .files
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(height)
-        .enumerate()
-    {
-        let (added, removed) = file.stats();
-        let stats = format!(" +{added} -{removed}");
-        let fold = if app.collapsed[idx] { "▸" } else { " " };
-        // Status letter, space, review mark, fold marker, space.
-        let path_width = (inner.width as usize).saturating_sub(5 + stats.chars().count());
-        let path = truncate_left(file.path(), path_width);
-        let (dir, name) = match path.rfind('/') {
-            Some(i) => path.split_at(i + 1),
-            None => ("", path.as_str()),
+    for (offset, item) in items.iter().skip(first).take(height).enumerate() {
+        let idx = match *item {
+            Item::Layer(group) => {
+                let line = layer_line(app, group, inner.width as usize);
+                sidebar_row(frame, &app.palette, inner, offset, line, false, focused);
+                continue;
+            }
+            Item::File(idx) => idx,
         };
-        let pad = path_width.saturating_sub(path.chars().count());
-
-        let line = Line::from(vec![
-            Span::styled(file.status.label(), status_style(file.status, &app.palette)),
-            Span::raw(" "),
-            progress_mark(app.file_progress(idx), &app.palette),
-            Span::raw(format!("{fold} ")),
-            Span::raw(dir.to_string()).dim(),
-            if app.diff.is_plumbing_file(idx) {
-                Span::styled(name.to_string(), Style::new().fg(p.magenta))
-            } else {
-                Span::raw(name.to_string())
-            },
-            Span::raw(" ".repeat(pad)),
-            Span::styled(format!(" +{added}"), Style::new().fg(p.green)),
-            Span::styled(format!(" -{removed}"), Style::new().fg(p.red)),
-        ]);
+        let line = file_line(app, idx, (inner.width as usize).saturating_sub(indent));
+        let mut spans = vec![Span::raw(" ".repeat(indent))];
+        spans.extend(line.spans);
         entries.push((
             idx,
             sidebar_row(
@@ -1391,13 +1392,84 @@ fn render_files_sidebar(
                 &app.palette,
                 inner,
                 offset,
-                line,
-                Some(idx) == selected,
+                Line::from(spans),
+                Some(idx) == current,
                 focused,
             ),
         ));
     }
     (outer, entries)
+}
+
+/// The `L` switch in the files list's title, ticked while it groups by layer.
+fn layer_toggle(app: &App) -> Line<'static> {
+    let (mark, style) = if app.by_layer {
+        ("[x]", Style::new().fg(app.palette.cyan))
+    } else {
+        ("[ ]", Style::new().dim())
+    };
+    Line::from(vec![
+        Span::raw(" L ").dim(),
+        Span::styled(format!("{mark} layers "), style),
+    ])
+}
+
+/// A layer's name over its files, with how much of them is reviewed.
+fn layer_line(app: &App, group: &LayerGroup, width: usize) -> Line<'static> {
+    let progress = group.files.iter().map(|&f| app.file_progress(f)).fold(
+        Progress {
+            reviewed: 0,
+            total: 0,
+        },
+        |acc, p| Progress {
+            reviewed: acc.reviewed + p.reviewed,
+            total: acc.total + p.total,
+        },
+    );
+    let count = format!(" {}/{}", progress.reviewed, progress.total);
+    // Review mark, space.
+    let title_width = width.saturating_sub(2 + count.len());
+    let title = truncate_right(&group.title, title_width);
+    let pad = title_width.saturating_sub(title.chars().count());
+    Line::from(vec![
+        progress_mark(progress, &app.palette),
+        Span::raw(" "),
+        Span::styled(title, Style::new().fg(app.palette.cyan).bold()),
+        Span::raw(" ".repeat(pad)),
+        Span::raw(count).dim(),
+    ])
+}
+
+/// One file's row: status, review mark, fold, path and line counts.
+fn file_line(app: &App, idx: usize, width: usize) -> Line<'static> {
+    let p = app.palette;
+    let file = &app.diff.files[idx];
+    let (added, removed) = file.stats();
+    let stats = format!(" +{added} -{removed}");
+    let fold = if app.collapsed[idx] { "▸" } else { " " };
+    // Status letter, space, review mark, fold marker, space.
+    let path_width = width.saturating_sub(5 + stats.chars().count());
+    let path = truncate_left(file.path(), path_width);
+    let (dir, name) = match path.rfind('/') {
+        Some(i) => path.split_at(i + 1),
+        None => ("", path.as_str()),
+    };
+    let pad = path_width.saturating_sub(path.chars().count());
+    Line::from(vec![
+        Span::styled(file.status.label(), status_style(file.status, &p)),
+        Span::raw(" "),
+        progress_mark(app.file_progress(idx), &p),
+        Span::raw(format!("{fold} ")),
+        Span::raw(dir.to_string()).dim(),
+        if app.diff.is_plumbing_file(idx) {
+            Span::styled(name.to_string(), Style::new().fg(p.magenta))
+        } else {
+            Span::raw(name.to_string())
+        },
+        Span::raw(" ".repeat(pad)),
+        Span::styled(format!(" +{added}"), Style::new().fg(p.green)),
+        Span::styled(format!(" -{removed}"), Style::new().fg(p.red)),
+    ])
 }
 
 /// Keeps the end of a path, which is the part that tells files apart.
@@ -2904,6 +2976,55 @@ mod tests {
         }
         // doom-nord's background, away from the bars and the picker.
         assert_eq!(buffer[(2, 10)].bg, Color::Rgb(0x2E, 0x34, 0x40));
+    }
+
+    #[test]
+    fn offers_the_layer_toggle_only_with_a_config_and_groups_the_files() {
+        use crate::app::{Action, test_support::*};
+        use crate::theme::Theme;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = app_with(vec![file("src/core/a.rs", &[1]), file("src/ui/b.rs", &[1])]);
+        let mut highlighter =
+            Highlighter::new(Theme::terminal(), crate::appearance::Appearance::Dark);
+        let mut anim = Animator::new(false);
+        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        let mut rows = |app: &mut App| {
+            terminal
+                .draw(|frame| render(frame, app, &mut highlighter, &mut anim, ""))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!rows(&mut app).concat().contains("layers"));
+
+        let project = crate::arch::Project::parse(
+            "[[layer]]\nname = \"ui\"\nposition = 1\npaths = [\"src/ui/**\"]\n\n\
+             [[layer]]\nname = \"core\"\nposition = 2\npaths = [\"src/core/**\"]\n",
+        )
+        .unwrap();
+        app.set_arch_config(Some(project));
+        assert!(rows(&mut app).concat().contains("L [ ] layers"));
+
+        app.update(Action::ToggleByLayer);
+        let shown = rows(&mut app);
+        assert!(shown.concat().contains("L [x] layers"));
+        // Only the sidebar's columns: the diff shows a file's path too.
+        let at = |text: &str| {
+            shown
+                .iter()
+                .position(|row| row.chars().take(36).collect::<String>().contains(text))
+                .unwrap()
+        };
+        assert!(at(" ui ") < at("b.rs"));
+        assert!(at("b.rs") < at(" core "));
+        assert!(at(" core ") < at("a.rs"));
     }
 
     #[test]

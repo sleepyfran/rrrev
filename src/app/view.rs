@@ -149,7 +149,11 @@ impl App {
     /// Where the page sits, for the status line: `layer 2/3 · group 1/4`.
     pub fn page_position(&self) -> String {
         match self.view {
-            View::Files => format!("file {}/{}", self.page + 1, self.diff.files.len()),
+            View::Files => format!(
+                "file {}/{}",
+                self.page_rank(self.page) + 1,
+                self.diff.files.len()
+            ),
             View::Plan => format!("group {}/{}", self.page + 1, self.plan.len()),
             View::Stack => match self.stack.get(self.page).and_then(|p| p.place) {
                 Some(place) => {

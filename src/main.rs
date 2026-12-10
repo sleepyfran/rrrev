@@ -279,6 +279,9 @@ fn main() -> Result<()> {
         Ok(Some((title, diff))) => {
             let mut app = App::new(title, diff, review);
             app.pull_request = pull_request;
+            // Its layers group the files list on `L`; a broken one only
+            // hides that, and the architecture view says what's wrong.
+            app.set_arch_config(arch::Project::load(source.workdir()).ok().flatten());
             // The jj layers seen for the first time are as they started.
             app.record_originals();
             app.grammars.status = Some(languages::manage::status);

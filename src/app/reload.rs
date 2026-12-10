@@ -111,6 +111,8 @@ impl App {
         fresh.show_removals = self.show_removals;
         fresh.interdiff = self.interdiff;
         fresh.stack_order = self.stack_order;
+        fresh.set_arch_config(self.arch_config.take());
+        fresh.by_layer = self.by_layer;
         fresh.source_generation = self.source_generation;
         fresh.switching = self.switching;
         fresh.search = self.search.take();

@@ -36,22 +36,26 @@ impl App {
         self.jump_in_file(target.map(|(idx, _)| idx), "First hunk in this file");
     }
 
-    /// `]f`: the next file, plan group, or stack page. At the last one, stays put
-    /// rather than jumping back to the top.
+    /// `]f`: the next file, plan group, or stack page, in the order the
+    /// sidebar lists them. At the last one, stays put rather than jumping
+    /// back to the top.
     pub(super) fn next_page(&mut self, n: usize) {
-        let last = self.page_count().saturating_sub(1);
-        if self.page >= last {
+        let order = self.page_order();
+        let here = self.page_rank(self.page);
+        let last = order.len().saturating_sub(1);
+        if here >= last {
             self.message = Some(format!("Last {}", self.page_noun()));
         } else {
-            self.open_page(self.page.saturating_add(n).min(last), 0);
+            self.open_page(order[here.saturating_add(n).min(last)], 0);
         }
     }
 
     pub(super) fn prev_page(&mut self, n: usize) {
-        if self.page == 0 {
+        let here = self.page_rank(self.page);
+        if here == 0 {
             self.message = Some(format!("First {}", self.page_noun()));
         } else {
-            self.open_page(self.page.saturating_sub(n), 0);
+            self.open_page(self.page_order()[here.saturating_sub(n)], 0);
         }
     }
 
@@ -122,7 +126,7 @@ impl App {
         folded_stop: impl Fn(usize) -> bool,
     ) -> Vec<(usize, usize)> {
         let mut stops = Vec::new();
-        for page in 0..self.page_count() {
+        for page in self.page_order() {
             for (idx, row) in self.page_rows(page).into_iter().enumerate() {
                 let hides_one =
                     matches!(row, Row::File { file } if self.collapsed[file] && folded_stop(file));
@@ -142,11 +146,20 @@ impl App {
         n: usize,
         forward: bool,
     ) -> bool {
-        let here = (self.page, self.cursor);
+        // The stops come in the order the pages are listed, which needn't
+        // be by index.
+        let ranks = self.page_ranks();
+        let rank = |(page, row): (usize, usize)| (ranks.get(page).copied().unwrap_or(page), row);
+        let here = rank((self.page, self.cursor));
         let target = if forward {
-            stops.iter().filter(|&&s| s > here).take(n).last()
+            stops.iter().filter(|&&s| rank(s) > here).take(n).last()
         } else {
-            stops.iter().rev().filter(|&&s| s < here).take(n).last()
+            stops
+                .iter()
+                .rev()
+                .filter(|&&s| rank(s) < here)
+                .take(n)
+                .last()
         };
         let Some(&(page, row)) = target else {
             return false;

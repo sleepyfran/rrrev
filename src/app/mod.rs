@@ -13,6 +13,7 @@ mod context;
 mod file_view;
 mod goto;
 mod grammars;
+mod layers;
 mod lookup;
 mod marks;
 mod mode;
@@ -40,6 +41,7 @@ pub use context::{context_numbers, context_text, is_above};
 pub use file_view::{FileView, Mark};
 pub use goto::{Place, Target};
 pub use grammars::{EnableLanguage, Grammars};
+pub use layers::LayerGroup;
 pub use lookup::{Hover, ReferencesMenu, hover_text};
 pub use marks::Progress;
 pub use mode::{AskTarget, CommentTarget, Focus, Mode, View};
@@ -181,6 +183,12 @@ pub struct App {
     pub cursor_cell: Option<(u16, u16)>,
     /// The architecture view, and whether it's open.
     pub arch: ArchView,
+    /// The project's `.rrrev/arch.toml`, if it has one.
+    arch_config: Option<crate::arch::Project>,
+    /// The files under the config's layers; `None` without a config.
+    layer_groups: Option<Vec<LayerGroup>>,
+    /// Whether the files list is grouped by layer (`L`).
+    pub by_layer: bool,
     /// The "really quit?" question, while it waits for an answer.
     pub confirm_quit: bool,
     /// The pull request under review, for `rrrev pr`.
@@ -261,6 +269,9 @@ impl App {
             hover: None,
             cursor_cell: None,
             arch: ArchView::default(),
+            arch_config: None,
+            layer_groups: None,
+            by_layer: false,
             confirm_quit: false,
             pull_request: None,
             confirm_post: None,
@@ -452,6 +463,7 @@ impl App {
             Action::ToggleRemovals => self.toggle_removals(),
             Action::ToggleInterdiff => self.toggle_interdiff(),
             Action::ToggleChangeSetOrder => self.toggle_change_set_order(),
+            Action::ToggleByLayer => self.toggle_by_layer(),
             Action::ResetOriginals => self.ask_to_reset_originals(),
             Action::Ask => self.start_ask(),
             Action::ToggleAskPanel => self.toggle_ask_panel(),

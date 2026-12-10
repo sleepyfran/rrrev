@@ -145,6 +145,7 @@ impl KeyHandler {
             (None, KeyCode::Char('I')) => Action::ToggleInterdiff,
             (None, KeyCode::Char('o')) => Action::ToggleChangeSetOrder,
             (None, KeyCode::Char('O')) => Action::ResetOriginals,
+            (None, KeyCode::Char('L')) => Action::ToggleByLayer,
             _ => return None,
         };
         Some(action)

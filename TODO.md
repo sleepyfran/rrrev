@@ -25,6 +25,8 @@
 - [ ] Show the commit messages of the range (the "description").
 - [x] GitHub mode, the basics: `rrrev pr [number|url|branch]` (or a picker of the open ones) fetches a PR and checks it out in its own worktree (`.git/rrrev/worktrees/pr-N`) for the LSPs; `p` on the verdict page posts the verdict and comments as one review.
 - [x] In a stack, `ga` / `:arch` shows the layer the cursor is in; `:arch all` shows the whole stack and `:arch layer` goes back.
+- [x] `L` groups the files list under the layers of `.rrrev/arch.toml`, top layer first, without opening `:arch`; off by default and only offered when the file exists. `]f` / `[f` and `]u` / `[u` follow the grouped order.
+- [ ] The files list by layer reads `.rrrev/arch.toml` once at start, so edits to it need a restart.
 - [ ] GitHub mode, the rest: the PR queue, CI checks, existing review threads, merging, and picking up new pushes without restarting.
 
 ## Polish
