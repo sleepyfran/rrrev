@@ -9,60 +9,11 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::{Cancel, DiffRequest};
+use super::Cancel;
 use crate::ask::{AskRequest, Assistant};
-use crate::walkthrough::{Narrator, Walkthrough};
+use crate::walkthrough::{Narrator, Walkthrough, WalkthroughRequest};
 
-const WALKTHROUGH_SYSTEM_PROMPT: &str = "\
-You walk a reviewer through a code change, the way the author would present \
-it to a colleague on slides. You get a diff split into hunks, each introduced \
-by a line `=== <id> <path> <hunk header>`, and each line led by its new-side \
-line number (blank for removed lines). You can read any file in the \
-repository with your tools: look things up (definitions, callers, tests) \
-rather than guess.\n\n\
-First sort every hunk into important or plumbing. Plumbing is what a \
-reviewer can take on trust: imports and exports, renames carried through \
-call sites, formatting, mechanical wiring, boilerplate a new signature \
-forces, version bumps, lockfiles and generated files. Hunks marked as \
-plumbing in the diff usually are. List the ids of plumbing hunks in \
-`plumbing`; they stay out of the slides.\n\n\
-Then write slides over the important hunks, in the order that makes the \
-change easiest to follow. Always go from the entrypoint inward, the way a \
-request or a user action travels: start at the layer the outside world \
-touches, then follow the call chain into the layers it depends on, ending at \
-the innermost one. Never start at the bottom and work up. In a frontend app, \
-begin with the screens and components the user sees, then the hooks and \
-state they use, then the data fetching and API clients, then the types and \
-schemas underneath; in an API or backend service, begin with the routes, \
-handlers or controllers, then the services and business logic they call, \
-then the repositories and data access, then models, migrations and schemas; \
-in a CLI, begin with argument parsing and commands, then the logic they run, \
-then I/O and storage; in a library, begin with the public API, then the \
-internals behind it. A diff mixing several slices (a backend and a frontend, \
-say) follows the same rule per slice: walk the one a user or caller hits \
-first all the way inward before starting the next. With no clear \
-entrypoint, go from the most outward-facing code to the most foundational. \
-Tests come after the code they cover, then configuration. Since each slide \
-connects to the ones before it, introduce what a slide relies on from \
-further in as something coming up next, rather than explaining it early. \
-Each slide is one idea. Its `title` is a few words. Its \
-`body` is Markdown for a narrow terminal pane: what the code on the slide \
-does, why, how it connects to the slides before it, and anything to check \
-closely (a subtle behaviour change, a risk, an edge case). Keep it to a \
-short paragraph or two, a list where it helps; use `inline code` for names; \
-no headings, no tables, and no code blocks repeating the code, which is \
-shown next to the text. Its `code` lists what the slide is about, in reading \
-order: a hunk id, and optionally `from` and `to`, new-side line numbers, to \
-show only part of a long hunk. A hunk may be split across slides with line \
-ranges, or appear on more than one. Every important hunk belongs on at least \
-one slide. A hunk cut short because the diff is too large says so: you may \
-read the rest of the file with your tools, but its removed lines are gone, \
-so say on the slide when part of a hunk went unseen rather than guess at \
-it. Copy hunk ids exactly. Aim for 3 to 12 slides, fewer for a small \
-change. Last, `summary`: two to four sentences of Markdown on what the \
-change does as a whole and how the walkthrough goes about it.";
-
-const WALKTHROUGH_SCHEMA: &str = r#"{"type":"object","properties":{"summary":{"type":"string"},"plumbing":{"type":"array","items":{"type":"string"}},"slides":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"code":{"type":"array","items":{"type":"object","properties":{"hunk":{"type":"string"},"from":{"type":"integer"},"to":{"type":"integer"}},"required":["hunk"]}}},"required":["title","body","code"]}}},"required":["summary","plumbing","slides"]}"#;
+mod walkthrough;
 
 const ASK_SYSTEM_PROMPT: &str = "\
 You help someone review a code change in their terminal. They point at some \
@@ -94,16 +45,17 @@ impl ClaudeCli {
 impl Narrator for ClaudeCli {
     /// Read-only tools, like the ask panel, so the explanations can draw on
     /// the code around the diff.
-    fn walk_through(&self, request: &DiffRequest, cancel: &Cancel) -> Result<Walkthrough> {
+    fn walk_through(&self, request: &WalkthroughRequest, cancel: &Cancel) -> Result<Walkthrough> {
+        let system = walkthrough::system_prompt(request);
         let args = [
             "--tools",
             "Read,Grep,Glob",
             "--system-prompt",
-            WALKTHROUGH_SYSTEM_PROMPT,
+            &system,
             "--json-schema",
-            WALKTHROUGH_SCHEMA,
+            walkthrough::SCHEMA,
         ];
-        let (stdout, outcome) = self.run(&args, request.to_prompt(), cancel)?;
+        let (stdout, outcome) = self.run(&args, walkthrough::prompt(request), cancel)?;
         let parsed = parse_structured(&stdout, "a walkthrough");
         self.finish(outcome, &stdout, parsed)
     }
@@ -271,7 +223,15 @@ mod tests {
     use super::*;
     use crate::diff::Diff;
 
-    const WALKTHROUGH_JSON: &str = r#"{"summary":"Adds X.","plumbing":[],"slides":[{"title":"Core","body":"Types first.","code":[{"hunk":"abc"}]}]}"#;
+    const WALKTHROUGH_JSON: &str = r#"{"summary":"Adds X.","plumbing":[],"steps":[{"title":"Core","body":"Types first.","show":[{"kind":"hunk","hunk":"abc"}]}]}"#;
+
+    fn request() -> WalkthroughRequest {
+        WalkthroughRequest {
+            diff: crate::agent::DiffRequest::from_diff("test", &Diff::default()),
+            focus: None,
+            layers: Vec::new(),
+        }
+    }
 
     fn walkthrough(stdout: &str) -> Result<Walkthrough> {
         parse_structured(stdout, "a walkthrough")
@@ -283,15 +243,18 @@ mod tests {
             r#"{{"type":"result","is_error":false,"result":"…","structured_output":{WALKTHROUGH_JSON}}}"#
         );
         let walkthrough = walkthrough(&stdout).unwrap();
-        assert_eq!(walkthrough.slides[0].title, "Core");
-        assert_eq!(walkthrough.slides[0].code[0].hunk.as_str(), "abc");
+        assert_eq!(walkthrough.steps[0].title, "Core");
+        assert_eq!(
+            walkthrough.steps[0].hunks().next().map(|h| h.as_str()),
+            Some("abc")
+        );
     }
 
     #[test]
     fn falls_back_to_the_result_text() {
         let stdout =
             serde_json::json!({ "is_error": false, "result": WALKTHROUGH_JSON }).to_string();
-        assert_eq!(walkthrough(&stdout).unwrap().slides.len(), 1);
+        assert_eq!(walkthrough(&stdout).unwrap().steps.len(), 1);
     }
 
     #[test]
@@ -309,10 +272,18 @@ mod tests {
 
     #[test]
     fn reads_walkthroughs() {
-        let stdout = r#"{"is_error":false,"structured_output":{"summary":"Adds X.","plumbing":["p"],"slides":[{"title":"Types","body":"The `X` type.","code":[{"hunk":"abc","from":3,"to":9},{"hunk":"def"}]}]}}"#;
+        let stdout = r#"{"is_error":false,"structured_output":{"summary":"Adds X.","plumbing":["p"],"steps":[{"title":"Types","group":"Core","body":"The `X` type.","show":[{"kind":"hunk","hunk":"abc","from":3,"to":9,"highlight":[{"from":4,"to":5}]},{"kind":"snippet","code":"{}"}]}]}}"#;
         let walkthrough = walkthrough(stdout).unwrap();
-        assert_eq!(walkthrough.slides[0].code[0].from, Some(3));
-        assert_eq!(walkthrough.slides[0].code[1].to, None);
+        let step = &walkthrough.steps[0];
+        assert_eq!(step.group.as_deref(), Some("Core"));
+        assert!(matches!(
+            &step.show[0],
+            crate::walkthrough::Piece::Hunk { from: Some(3), highlight, .. } if highlight.len() == 1
+        ));
+        assert!(matches!(
+            &step.show[1],
+            crate::walkthrough::Piece::Snippet { .. }
+        ));
         assert_eq!(walkthrough.plumbing[0].as_str(), "p");
         let error = parse_structured::<Walkthrough>(r#"{"result":null}"#, "a walkthrough");
         assert_eq!(
@@ -355,11 +326,11 @@ mod tests {
             program: script.display().to_string(),
             model: Some("sonnet".into()),
         };
-        let request = DiffRequest::from_diff("test", &Diff::default());
+        let request = request();
         assert_eq!(
             cli.walk_through(&request, &Cancel::default())
                 .unwrap()
-                .slides[0]
+                .steps[0]
                 .title,
             "Core"
         );
@@ -395,8 +366,7 @@ mod tests {
             canceller.cancel();
         });
         let started = Instant::now();
-        let request = DiffRequest::from_diff("test", &Diff::default());
-        let error = cli.walk_through(&request, &cancel).unwrap_err();
+        let error = cli.walk_through(&request(), &cancel).unwrap_err();
         assert_eq!(error.to_string(), "cancelled");
         assert!(started.elapsed() < Duration::from_secs(5));
     }

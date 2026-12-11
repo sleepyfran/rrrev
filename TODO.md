@@ -6,6 +6,10 @@
 - [x] `/` search across the whole diff, with `n` / `N` for next and previous match.
 - [x] Stop the `claude` process when quitting during a walkthrough or a question.
 - [x] Drop `:organize`, its plan view (`gp`) and its inline agent notes: `.rrrev/arch.toml` and `L` order the review now.
+- [x] `:walkthrough` opens a picker: a saved walkthrough, or a new one of everything, of the stack layer under the cursor (`:walkthrough all` / `layer`), or of a part you describe (`:walkthrough about <what>`). One is kept per scope and dropped once its hunks change.
+- [x] Walkthrough steps show what the AI asks for, one piece under the other: hunks, lines of any file at either end (changed or not), and illustrative snippets, each with a caption and lines to highlight. Steps follow the layers of `.rrrev/arch.toml` when there is one, with a rail showing where each step sits.
+- [ ] A walkthrough of a part you describe always looks at the whole change; in a stack it can't be limited to one layer.
+- [ ] Walkthrough file pieces are highlighted on their own, out of the file's context, so a piece that starts inside a comment or string can colour wrongly.
 
 ## From the native-review-tool demos
 

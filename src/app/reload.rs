@@ -61,6 +61,7 @@ impl App {
             && !self.show_verdict
             && self.walkthrough.is_none()
             && self.theme_picker.is_none()
+            && self.walkthrough_menu.is_none()
             && self.comments_menu.is_none()
             && self.dismiss_prompt.is_none()
             && self.language_prompt.is_none()
@@ -120,8 +121,8 @@ impl App {
         fresh.highlight_search = self.highlight_search;
         fresh.next_job = self.next_job;
         fresh.walking = self.walking;
-        fresh.walking_files = self.walking_files.clone();
-        fresh.walkthrough_slide = self.walkthrough_slide;
+        fresh.writing = self.writing.take();
+        fresh.last_walkthrough = self.last_walkthrough.take();
 
         // Folded files stay folded, by path, and folded or widened hunks
         // stay so, by id.

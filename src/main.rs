@@ -630,6 +630,11 @@ fn run(
                 if let Some(action) = keymap::input_action(key) {
                     app.update_input(action);
                 }
+            } else if app.walkthrough_menu.is_some() && app.help_scroll.is_none() {
+                // The walkthrough picker goes by the usual motions, over any view.
+                if let Some(action) = keys.handle(key) {
+                    app.update(action);
+                }
             } else if app.show_verdict && app.help_scroll.is_none() && app.theme_picker.is_none() {
                 // The verdict page has its own keys, but `?` still opens the help.
                 if let Some(action) = keymap::verdict_action(key) {
@@ -707,15 +712,29 @@ fn run(
                     Err(e) => format!("error: {e:#}"),
                 });
             }
-            Some(Effect::WalkThrough { job, request }) => {
+            Some(Effect::WalkThrough { job, request, span }) => {
                 let (narrator, done, cancel) = (
                     Arc::clone(&ai.narrator),
                     walks_tx.clone(),
                     Cancel::default(),
                 );
                 let token = cancel.clone();
+                // The files its steps show are read where the review's
+                // ends are, on the same thread, once it's written.
+                let loader = source.reopen();
                 let thread = thread::spawn(move || {
-                    let _ = done.send((job, narrator.walk_through(&request, &token)));
+                    let result = narrator
+                        .walk_through(&request, &token)
+                        .map(|mut walkthrough| {
+                            if let Ok(loader) = &loader {
+                                walkthrough.load_files(&mut |path, side| {
+                                    let old = side == walkthrough::FileSide::Old;
+                                    loader.read_file(span.as_ref(), path, old)
+                                });
+                            }
+                            walkthrough
+                        });
+                    let _ = done.send((job, result));
                 });
                 walking = Some(Running {
                     job,

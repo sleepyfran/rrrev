@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::diff::HunkId;
-use crate::walkthrough::Walkthrough;
+use crate::walkthrough::{SavedWalkthrough, Scope};
 
 const VERSION: u32 = 1;
 
@@ -27,9 +27,9 @@ pub struct ReviewState {
     /// How the review ends, once the reviewer says.
     #[serde(default)]
     verdict: Option<Verdict>,
-    /// The latest walkthrough, as the AI returned it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    walkthrough: Option<Walkthrough>,
+    /// The walkthroughs written so far, one per scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    walkthroughs: Vec<SavedWalkthrough>,
     /// Per jj change id, the version of it (commit id) first seen, which
     /// `I` lists the change sets since; it moves on `:reset-original` only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -152,17 +152,35 @@ impl ReviewState {
         self.dirty |= self.comments.len() != before;
     }
 
-    pub fn walkthrough(&self) -> Option<&Walkthrough> {
-        self.walkthrough.as_ref()
+    pub fn walkthroughs(&self) -> &[SavedWalkthrough] {
+        &self.walkthroughs
     }
 
-    pub fn set_walkthrough(&mut self, walkthrough: Walkthrough) {
-        self.walkthrough = Some(walkthrough);
+    pub fn walkthrough(&self, scope: &Scope) -> Option<&SavedWalkthrough> {
+        self.walkthroughs.iter().find(|w| &w.scope == scope)
+    }
+
+    /// Keeps `saved`, in place of any other with its scope, as the latest.
+    pub fn save_walkthrough(&mut self, saved: SavedWalkthrough) {
+        self.walkthroughs.retain(|w| w.scope != saved.scope);
+        self.walkthroughs.push(saved);
         self.dirty = true;
     }
 
-    pub fn clear_walkthrough(&mut self) {
-        self.dirty |= self.walkthrough.take().is_some();
+    /// Keeps only the walkthroughs `keep` says yes to.
+    pub fn retain_walkthroughs(&mut self, keep: impl Fn(&SavedWalkthrough) -> bool) {
+        let before = self.walkthroughs.len();
+        self.walkthroughs.retain(keep);
+        self.dirty |= self.walkthroughs.len() != before;
+    }
+
+    pub fn set_walkthrough_slide(&mut self, scope: &Scope, slide: usize) {
+        if let Some(saved) = self.walkthroughs.iter_mut().find(|w| &w.scope == scope)
+            && saved.slide != slide
+        {
+            saved.slide = slide;
+            self.dirty = true;
+        }
     }
 
     /// Every jj change's original version, which `I` compares with.

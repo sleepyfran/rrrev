@@ -2,11 +2,11 @@ use std::path::PathBuf;
 
 use super::View;
 use super::column::FindChar;
-use crate::agent::DiffRequest;
 use crate::ask::AskRequest;
-use crate::diff::Source;
+use crate::diff::{Source, Span};
 use crate::export::Format;
 use crate::theme::Theme;
+use crate::walkthrough::WalkthroughRequest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -244,9 +244,12 @@ pub enum Effect {
     },
     /// Write a walkthrough in the background, then call `finish_walkthrough`
     /// with the same `job`.
+    /// `span` is where to read the files it shows, when it's about a
+    /// stack layer.
     WalkThrough {
         job: u64,
-        request: DiffRequest,
+        request: WalkthroughRequest,
+        span: Option<Span>,
     },
     /// Stop that job; its result, if one still arrives, is ignored.
     CancelWalkThrough {

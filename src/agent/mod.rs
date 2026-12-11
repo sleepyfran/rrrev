@@ -42,6 +42,8 @@ pub struct HunkSummary {
     pub generated: bool,
     /// Only imports, exports and the like: shown, but marked as such.
     pub plumbing: bool,
+    /// The architecture layer its file is in, when the project has them.
+    pub layer: Option<String>,
 }
 
 /// Lines a prompt holds in all. Hunks go in whole while they fit; this
@@ -92,6 +94,7 @@ impl DiffRequest {
                         },
                         generated,
                         plumbing: !generated && diff.is_plumbing(f, h),
+                        layer: None,
                     })
             })
             .collect();
@@ -99,6 +102,15 @@ impl DiffRequest {
             title: title.to_string(),
             hunks,
         }
+    }
+
+    /// Names each hunk's architecture layer, as `layer_of` gives it for
+    /// its path.
+    pub fn with_layers(mut self, layer_of: impl Fn(&str) -> Option<String>) -> Self {
+        for hunk in &mut self.hunks {
+            hunk.layer = layer_of(&hunk.path);
+        }
+        self
     }
 
     /// The diff as plain text, each hunk introduced by `=== <id> <path>
@@ -149,6 +161,9 @@ impl DiffRequest {
         }
         for hunk in &self.hunks {
             out += &format!("\n=== {} {} {}\n", hunk.id.as_str(), hunk.path, hunk.header);
+            if let Some(layer) = &hunk.layer {
+                out += &format!("(layer: {layer})\n");
+            }
             if hunk.generated {
                 out += "(generated file, content omitted)\n";
                 continue;

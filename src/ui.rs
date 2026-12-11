@@ -13,7 +13,7 @@ mod pr_picker;
 mod walkthrough;
 use arch::render_arch;
 pub use pr_picker::render_pr_picker;
-use walkthrough::render_walkthrough;
+use walkthrough::{render_walkthrough, render_walkthrough_menu};
 
 use crate::anim::{Animator, Popup};
 use crate::app::{
@@ -71,6 +71,7 @@ pub fn render(
         || app.help_scroll.is_some()
         || app.show_verdict
         || app.comments_menu.is_some()
+        || app.walkthrough_menu.is_some()
         || app.references.is_some()
     {
         dim_backdrop(frame, &app.palette);
@@ -92,6 +93,16 @@ pub fn render(
         .is_some()
         .then(|| render_comments_menu(frame, frame.area(), app));
     anim.popup(frame.buffer_mut(), Popup::Comments, comments, Some(&under));
+    let walkthroughs = app
+        .walkthrough_menu
+        .is_some()
+        .then(|| render_walkthrough_menu(frame, frame.area(), app));
+    anim.popup(
+        frame.buffer_mut(),
+        Popup::Walkthroughs,
+        walkthroughs,
+        Some(&under),
+    );
     let references = app
         .references
         .is_some()

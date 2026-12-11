@@ -50,7 +50,7 @@ pub use stack::StackPlace;
 pub use theme::ThemePicker;
 pub use verdict::LineStats;
 pub use view::Row;
-pub use walkthrough::{Deck, ShownHunk, SlideKind};
+pub use walkthrough::{Deck, Shown, SlideKind, WalkthroughMenu};
 
 use std::collections::HashMap;
 
@@ -116,12 +116,14 @@ pub struct App {
     next_job: u64,
     /// The walkthrough run in progress, if any.
     pub walking: Option<Job>,
-    /// The files that run is about.
-    walking_files: std::ops::Range<usize>,
+    /// What that run is about.
+    writing: Option<walkthrough::Writing>,
     /// The walkthrough, while it's open.
     pub walkthrough: Option<Deck>,
-    /// The slide it was closed on, to reopen there.
-    walkthrough_slide: usize,
+    /// What the walkthrough last open covered, for `gw` to reopen.
+    last_walkthrough: Option<crate::walkthrough::Scope>,
+    /// The walkthrough picker, while it's open.
+    pub walkthrough_menu: Option<WalkthroughMenu>,
     /// The last `/` query, kept for `n` / `N`.
     pub search: Option<String>,
     /// Whether matches of `search` are highlighted; `Esc` turns it off.
@@ -234,9 +236,10 @@ impl App {
             effect: None,
             next_job: 0,
             walking: None,
-            walking_files: 0..0,
+            writing: None,
             walkthrough: None,
-            walkthrough_slide: 0,
+            last_walkthrough: None,
+            walkthrough_menu: None,
             search: None,
             highlight_search: false,
             help_scroll: None,
@@ -321,9 +324,13 @@ impl App {
             // nothing else gets through.
             return;
         }
-        // The picker sits on top of every view, so it takes the keys first.
+        // The pickers sit on top of every view, so they take the keys first.
         if self.theme_picker.is_some() {
             self.update_theme_picker(action);
+            return;
+        }
+        if self.walkthrough_menu.is_some() {
+            self.update_walkthrough_menu(action);
             return;
         }
         if self.arch.open {

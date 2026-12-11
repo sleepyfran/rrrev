@@ -1,31 +1,31 @@
 //! The walkthrough on screen: the slide's explanation on the left, the code
-//! it's about on the right, or one above the other in a narrow terminal.
+//! it shows on the right, or one above the other in a narrow terminal; and
+//! the picker that starts one.
+
+mod code;
+mod menu;
+
+pub(super) use menu::render_walkthrough_menu;
 
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style, Stylize},
+    style::{Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
 
-use super::{clear, diff_line_in, plumbing_badge, status_style, truncate_right};
-use crate::app::{App, Deck, Row, ShownHunk, SlideKind};
+use super::{clear, plumbing_badge, status_style, truncate_right};
+use crate::app::{App, Deck, Row, SlideKind};
 use crate::diff::LineKind;
 use crate::highlight::Highlighter;
 use crate::markdown;
 use crate::text::wrap_words;
+use crate::theme::Palette;
+use code::{CodeLine, code_lines, lines_label};
 
 /// From this wide the explanation sits beside the code; narrower, above it.
 const SIDE_BY_SIDE_FROM: u16 = 100;
-
-/// A drawn line of the code pane: the diff row it shows, for marking what
-/// was seen, and the hunk it belongs to, for `Enter`.
-struct CodeLine {
-    row: Option<Row>,
-    hunk: Option<(usize, usize)>,
-    line: Line<'static>,
-}
 
 /// Draws the open walkthrough in `area`. Returns the diff rows it showed.
 pub(super) fn render_walkthrough(
@@ -116,7 +116,16 @@ pub(super) fn render_walkthrough(
         SlideKind::Step | SlideKind::LeftOut => code_lines(app, &slide.code, width, highlighter),
     };
     let height = code_inner.height as usize;
-    let code_scroll = deck.code_scroll.min(code.len().saturating_sub(height));
+    // A new slide starts on its first highlighted line, when that's
+    // further down than the pane reaches.
+    let mut code_scroll = deck.code_scroll;
+    if deck.to_highlight
+        && let Some(first) = code.iter().position(|l| l.highlight)
+        && first + 2 > height
+    {
+        code_scroll = first.saturating_sub(2);
+    }
+    let code_scroll = code_scroll.min(code.len().saturating_sub(height));
     let shown = &code[code_scroll.min(code.len())..code.len().min(code_scroll + height)];
     let rows: Vec<Row> = shown.iter().filter_map(|l| l.row).collect();
     let code_top = shown.iter().find_map(|l| l.hunk);
@@ -130,6 +139,7 @@ pub(super) fn render_walkthrough(
         deck.code_scroll = code_scroll;
         deck.code_height = height;
         deck.code_top = code_top;
+        deck.to_highlight = false;
     }
     rows
 }
@@ -163,6 +173,9 @@ fn slide_text(
     }
     dots.push(Span::raw(position.trim_start().to_string()).dim());
     lines.push(Line::from(dots));
+    if !deck.rail.is_empty() {
+        lines.push(rail(&deck.rail, &slide.groups, width, &p));
+    }
     lines.push(Line::default());
 
     for text in wrap_words(slide.title.trim(), width) {
@@ -199,34 +212,50 @@ fn slide_text(
         &p,
         &mut |tag, source| highlighter.snippet(tag, source),
     ));
-    if slide.missing > 0 {
-        lines.push(Line::default());
-        let what = match slide.missing {
-            1 => "Some of its code has".to_string(),
-            n => format!("{n} pieces of its code have"),
-        };
-        for text in wrap_words(
-            &format!("{what} changed since: :walkthrough new writes a fresh one."),
-            width,
-        ) {
-            lines.push(Line::from(Span::styled(text, Style::new().fg(p.yellow))));
-        }
-    }
     lines
 }
 
-/// `12 lines in 2 files`: how much code the slide shows.
-fn lines_label(app: &App, code: &[ShownHunk]) -> String {
-    let lines: usize = code.iter().map(|c| c.lines.len()).sum();
-    let mut files: Vec<usize> = code.iter().map(|c| c.file).collect();
-    files.dedup();
-    files.sort_unstable();
-    files.dedup();
-    let path = match files.as_slice() {
-        [file] => app.diff.files[*file].display_path(),
-        files => format!("{} files", files.len()),
+/// Where the slide sits among the groups its steps go through, like
+/// `Screens › Hooks › Data`, its own lit. When they don't all fit, the
+/// ones furthest from it give way to `…`.
+fn rail(rail: &[String], current: &[String], width: usize, p: &Palette) -> Line<'static> {
+    const SEP: &str = " › ";
+    let lit = |name: &String| current.contains(name);
+    let centre = rail.iter().position(lit).unwrap_or(0);
+    let (mut start, mut end) = (0, rail.len());
+    // Columns taken by the names from `start` to `end`, the separators
+    // between them, and a `… › ` at each end cut off.
+    let sep = SEP.chars().count();
+    let len = |start: usize, end: usize| {
+        let names: usize = rail[start..end].iter().map(|n| n.chars().count()).sum();
+        let cut = usize::from(start > 0) + usize::from(end < rail.len());
+        names + sep * (end - start - 1) + (sep + 1) * cut
     };
-    format!("{lines} line{} · {path}", if lines == 1 { "" } else { "s" })
+    while end - start > 1 && len(start, end) > width {
+        if centre - start > end - 1 - centre {
+            start += 1;
+        } else {
+            end -= 1;
+        }
+    }
+    let mut spans = Vec::new();
+    if start > 0 {
+        spans.push(Span::styled(format!("…{SEP}"), Style::new().fg(p.muted)));
+    }
+    for (i, name) in rail[start..end].iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(SEP, Style::new().fg(p.muted)));
+        }
+        spans.push(if lit(name) {
+            Span::styled(name.clone(), Style::new().fg(p.magenta).bold())
+        } else {
+            Span::styled(name.clone(), Style::new().fg(p.muted))
+        });
+    }
+    if end < rail.len() {
+        spans.push(Span::styled(format!("{SEP}…"), Style::new().fg(p.muted)));
+    }
+    Line::from(spans)
 }
 
 /// The overview's files: each with its changes, the slides that show it
@@ -286,119 +315,14 @@ fn overview_files(app: &App, deck: &Deck, width: usize) -> Vec<CodeLine> {
             details.push(Span::raw("  not in the walkthrough").dim());
         }
         let first = (!f.hunks.is_empty()).then_some((entry.file, 0));
-        out.push(CodeLine {
-            row: None,
-            hunk: first,
-            line: Line::from(std::mem::take(&mut spans)),
-        });
-        out.push(CodeLine {
-            row: None,
-            hunk: first,
-            line: Line::from(details),
-        });
+        out.push(CodeLine::plain(
+            Line::from(std::mem::take(&mut spans)),
+            first,
+        ));
+        out.push(CodeLine::plain(Line::from(details), first));
     }
     if out.is_empty() {
-        out.push(CodeLine {
-            row: None,
-            hunk: None,
-            line: Line::from(" No files.").dim(),
-        });
-    }
-    out
-}
-
-/// The slide's code: a header per file and hunk, then the lines it shows,
-/// with `⋯` where it skips some.
-fn code_lines(
-    app: &App,
-    code: &[ShownHunk],
-    width: usize,
-    highlighter: &mut Highlighter,
-) -> Vec<CodeLine> {
-    let p = app.palette;
-    let mut out = Vec::new();
-    let mut last_file = None;
-    let plain = |line: Line<'static>, hunk| CodeLine {
-        row: None,
-        hunk,
-        line,
-    };
-    for shown in code {
-        let (file, hunk) = (shown.file, shown.hunk);
-        let at = Some((file, hunk));
-        if !out.is_empty() {
-            out.push(plain(Line::default(), at));
-        }
-        if last_file != Some(file) {
-            let f = &app.diff.files[file];
-            out.push(plain(
-                Line::from(vec![
-                    Span::styled(
-                        format!(" {} ", f.status.label()),
-                        status_style(f.status, &p).reversed(),
-                    ),
-                    Span::raw(" "),
-                    Span::styled(
-                        f.display_path(),
-                        Style::new().bold().add_modifier(Modifier::UNDERLINED),
-                    ),
-                ]),
-                at,
-            ));
-            last_file = Some(file);
-        }
-        let h = app.hunk(file, hunk);
-        let ranges = match h.header.match_indices("@@").nth(1) {
-            Some((i, _)) => h.header[..i + 2].to_string(),
-            None => h.header.clone(),
-        };
-        let mut header = vec![
-            Span::raw(if app.is_reviewed(file, hunk) {
-                "✓ "
-            } else {
-                "  "
-            }),
-            Span::styled(ranges, Style::new().fg(p.cyan)),
-        ];
-        if let Some(scope) = app.diff.hunk_scope(file, hunk) {
-            header.push(Span::raw(" "));
-            header.push(Span::styled(scope, Style::new().bold()));
-        }
-        if shown.lines.len() < h.lines.len() {
-            header.push(
-                Span::raw(format!(
-                    "  {} of {} lines",
-                    shown.lines.len(),
-                    h.lines.len()
-                ))
-                .dim(),
-            );
-        }
-        out.push(plain(Line::from(header), at));
-        let mut previous: Option<usize> = None;
-        for &line in &shown.lines {
-            if previous.is_some_and(|prev| prev + 1 != line) {
-                out.push(plain(
-                    Line::from(Span::styled(
-                        format!("{:>w$}⋯", "", w = app.code_column() - 2),
-                        Style::new().fg(p.muted),
-                    )),
-                    at,
-                ));
-            }
-            previous = Some(line);
-            let row = Row::Line { file, hunk, line };
-            for drawn in diff_line_in(app, highlighter, file, hunk, line, None, width) {
-                out.push(CodeLine {
-                    row: Some(row),
-                    hunk: at,
-                    line: drawn,
-                });
-            }
-        }
-    }
-    if out.is_empty() {
-        out.push(plain(Line::from(" No code on this slide.").dim(), None));
+        out.push(CodeLine::plain(Line::from(" No files.").dim(), None));
     }
     out
 }
@@ -412,7 +336,7 @@ mod tests {
     use crate::diff::{Diff, DiffLine, FileDiff, FileStatus, Hunk};
     use crate::review::ReviewState;
     use crate::theme::Theme;
-    use crate::walkthrough::{CodeRef, Slide, Walkthrough};
+    use crate::walkthrough::{FileSide, Lines, Piece, SavedWalkthrough, Scope, Step, Walkthrough};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn file(path: &str, lines: &[&str]) -> FileDiff {
@@ -442,6 +366,40 @@ mod tests {
         }
     }
 
+    fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        let mut highlighter = Highlighter::new(Theme::terminal(), Appearance::Dark);
+        let mut anim = Animator::new(false);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| super::super::render(frame, app, &mut highlighter, &mut anim, ""))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    /// The review with `walkthrough` saved for the whole of `diff`.
+    fn saved(diff: &Diff, walkthrough: Walkthrough) -> ReviewState {
+        let mut review = ReviewState::default();
+        review.save_walkthrough(SavedWalkthrough {
+            scope: Scope::default(),
+            hunks: diff
+                .files
+                .iter()
+                .flat_map(|f| &f.hunks)
+                .map(|h| h.id.clone())
+                .collect(),
+            walkthrough,
+            slide: 0,
+        });
+        review
+    }
+
     #[test]
     fn draws_the_explanation_beside_the_code() {
         let diff = Diff::new(vec![
@@ -452,38 +410,27 @@ mod tests {
             file("src/wire.rs", &["use core::one;"]),
         ]);
         let id = |f: usize| diff.files[f].hunks[0].id.clone();
-        let mut review = ReviewState::default();
-        review.set_walkthrough(Walkthrough {
-            summary: "Adds `one`.".into(),
-            slides: vec![Slide {
-                title: "The core".into(),
-                body: "Where **it** starts.".into(),
-                code: vec![CodeRef {
-                    hunk: id(0),
-                    from: Some(2),
-                    to: Some(3),
+        let review = saved(
+            &diff,
+            Walkthrough {
+                summary: "Adds `one`.".into(),
+                steps: vec![Step {
+                    title: "The core".into(),
+                    group: None,
+                    body: "Where **it** starts.".into(),
+                    show: vec![Piece::Hunk {
+                        hunk: id(0),
+                        from: Some(2),
+                        to: Some(3),
+                        highlight: Vec::new(),
+                        caption: None,
+                    }],
                 }],
-            }],
-            plumbing: vec![id(1)],
-        });
+                plumbing: vec![id(1)],
+            },
+        );
         let mut app = App::new("main..feat".into(), diff, review);
         app.update(Action::OpenWalkthrough);
-        let mut highlighter = Highlighter::new(Theme::terminal(), Appearance::Dark);
-        let mut anim = Animator::new(false);
-        let mut screen = |app: &mut App, width: u16, height: u16| {
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal
-                .draw(|frame| super::super::render(frame, app, &mut highlighter, &mut anim, ""))
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            (0..buffer.area.height)
-                .map(|y| {
-                    (0..buffer.area.width)
-                        .map(|x| buffer[(x, y)].symbol())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-        };
 
         let shown = screen(&mut app, 120, 30).join("\n");
         assert!(shown.contains(" Walkthrough "));
@@ -516,5 +463,105 @@ mod tests {
         let title = rows.iter().position(|r| r.contains("The core")).unwrap();
         let code = rows.iter().position(|r| r.contains("fn two()")).unwrap();
         assert!(title < code);
+    }
+
+    #[test]
+    fn draws_pieces_one_after_another_with_highlights_and_the_rail() {
+        let lines: Vec<String> = (1..=40).map(|i| format!("line_{i}();")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let diff = Diff::new(vec![file("src/screen.rs", &lines)]);
+        let hunk = diff.files[0].hunks[0].id.clone();
+        let step = |title: &str, group: &str, show| Step {
+            title: title.into(),
+            group: Some(group.into()),
+            body: "Why.".into(),
+            show,
+        };
+        let review = saved(
+            &diff,
+            Walkthrough {
+                summary: String::new(),
+                steps: vec![
+                    step(
+                        "Screen",
+                        "Screens",
+                        vec![
+                            Piece::Hunk {
+                                hunk,
+                                from: None,
+                                to: None,
+                                highlight: vec![Lines { from: 35, to: 35 }],
+                                caption: Some("where it starts".into()),
+                            },
+                            Piece::File {
+                                path: "src/api.rs".into(),
+                                side: FileSide::New,
+                                from: 7,
+                                to: 8,
+                                highlight: Vec::new(),
+                                caption: None,
+                                text: vec!["fn fetch() {".into(), "}".into()],
+                            },
+                            Piece::Snippet {
+                                language: None,
+                                code: "GET /items".into(),
+                                caption: Some("the request".into()),
+                            },
+                        ],
+                    ),
+                    step("Store", "State", Vec::new()),
+                    step("Wire", "Data", Vec::new()),
+                ],
+                plumbing: Vec::new(),
+            },
+        );
+        let mut app = App::new("main..feat".into(), diff, review);
+        app.update(Action::OpenWalkthrough);
+        app.walkthrough_action(WalkthroughAction::Next(1));
+
+        // It opens on the highlighted line, far down the hunk.
+        let rows = screen(&mut app, 120, 30);
+        let shown = rows.join("\n");
+        assert!(shown.contains("Screens › State › Data"));
+        let lit = rows.iter().find(|r| r.contains("line_35();")).unwrap();
+        assert!(lit.contains("▍"));
+        assert!(!shown.contains("line_1();"));
+        // Then the rest of the step, one under the other.
+        app.walkthrough_action(WalkthroughAction::CodeDown(20));
+        let rows = screen(&mut app, 120, 30);
+        let at = |text: &str| rows.iter().position(|r| r.contains(text)).unwrap();
+        assert!(at("line_40();") < at("src/api.rs  lines 7–8 · unchanged"));
+        assert!(at("fn fetch()") < at("illustrative"));
+        assert!(at("the request") < at("GET /items"));
+    }
+
+    #[test]
+    fn the_rail_gives_way_around_the_current_step() {
+        let p = Theme::terminal().palette(Appearance::Dark);
+        let names: Vec<String> = ["Screens", "State", "Data", "Types"]
+            .map(String::from)
+            .to_vec();
+        let text = |current: &str, width| {
+            rail(&names, &[current.to_string()], width, &p)
+                .spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        assert_eq!(text("Data", 80), "Screens › State › Data › Types");
+        assert_eq!(text("Data", 22), "… › State › Data › …");
+        assert_eq!(text("Types", 20), "… › Data › Types");
+        assert_eq!(text("Screens", 4), "Screens › …");
+    }
+
+    #[test]
+    fn draws_the_picker() {
+        let diff = Diff::new(vec![file("a.rs", &["x"])]);
+        let mut app = App::new("main..feat".into(), diff, ReviewState::default());
+        app.update(Action::OpenWalkthrough);
+        let shown = screen(&mut app, 80, 20).join("\n");
+        assert!(shown.contains("▸ New: everything in the change"));
+        assert!(shown.contains("New: a specific part…"));
+        assert!(shown.contains("Enter pick"));
     }
 }

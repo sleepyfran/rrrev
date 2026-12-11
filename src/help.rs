@@ -162,12 +162,18 @@ pub const SECTIONS: &[Section] = &[
         entries: &[
             (
                 ":walkthrough",
-                "Claude walks you through the change as slides: what it does on the left, its code on the right, in the order that's easiest to follow, plumbing left out. It reads the repository, so it takes a while; in a stack, the layer under the cursor",
+                "pick a walkthrough: one you have, or a new one of everything (in a stack, all layers or the layer under the cursor) or of a part you describe. Claude explains each step on the left and shows what it needs on the right (hunks, other code, examples), in the order that's easiest to follow, by the layers of `.rrrev/arch.toml` when there is one. It reads the repository, so it takes a while",
             ),
-            ("gw", "open the walkthrough again, on the slide you left"),
+            (
+                "gw",
+                "open the walkthrough you had open, on the slide you left; the picker when there's none",
+            ),
             ("h / l   ← / →", "previous / next slide (also p / n, Space)"),
             ("g / G", "first / last slide"),
-            ("j / k   C-d / C-u", "scroll the code"),
+            (
+                "j / k   C-d / C-u",
+                "scroll the code: each piece under its own header, the lines a step points at marked ▍",
+            ),
             ("J / K   C-e / C-y", "scroll the explanation"),
             (
                 "r",
@@ -286,13 +292,18 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Commands",
         entries: &[
+            (":walkthrough", "pick a walkthrough to open or write"),
             (
-                ":walkthrough [new]",
-                "the walkthrough of the change (in a stack, of the layer): the saved one, or a new one",
+                ":walkthrough all / layer",
+                "write one of everything, or of the stack layer under the cursor",
+            ),
+            (
+                ":walkthrough about <what>",
+                "write one of only that part of the change, in your words",
             ),
             (
                 ":walkthrough cancel / clear",
-                "stop writing it / forget the saved one",
+                "stop writing one / forget them all (they go by themselves once the change moves on)",
             ),
             (":comments", "the list of every comment"),
             (":export [md|json] [path]", "write the comments to a file"),

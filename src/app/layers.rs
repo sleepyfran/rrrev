@@ -62,6 +62,37 @@ pub fn group_files<'a>(
     groups
 }
 
+/// Every layer's title, in the order the config draws them, named as
+/// [`group_files`] names its groups.
+pub fn layer_titles(project: &Project) -> Vec<String> {
+    let named = project.views.len() > 1;
+    project
+        .views
+        .iter()
+        .flat_map(|view| {
+            view.config.layers.iter().map(move |layer| {
+                if named {
+                    format!("{} › {}", view.name, layer.name)
+                } else {
+                    layer.name.clone()
+                }
+            })
+        })
+        .collect()
+}
+
+/// The title of the layer `path` is in, as [`layer_titles`] has it; `None`
+/// outside every layer.
+pub fn layer_title_of(project: &Project, path: &str) -> Option<String> {
+    let mut first = 0;
+    let at = project.views.iter().find_map(|view| {
+        let at = view.config.layer_of(path).map(|layer| first + layer);
+        first += view.config.layers.len();
+        at
+    })?;
+    layer_titles(project).into_iter().nth(at)
+}
+
 impl App {
     /// Takes the project's `.rrrev/arch.toml`, read by the main loop; `None`
     /// when there isn't one, which hides the toggle.

@@ -83,6 +83,7 @@ pub enum Popup {
     Verdict,
     Theme,
     Comments,
+    Walkthroughs,
     References,
     Hover,
     Language,
@@ -105,6 +106,7 @@ impl Popup {
             | Popup::Verdict
             | Popup::Theme
             | Popup::Comments
+            | Popup::Walkthroughs
             | Popup::References
             | Popup::Hover
             | Popup::Language

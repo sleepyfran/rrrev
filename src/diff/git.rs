@@ -715,6 +715,35 @@ impl GitSource {
         Ok((self.snapshot(&base, keep)?, self.snapshot(&head, keep)?))
     }
 
+    /// The text of `path` at one end of `span`, or of the whole review
+    /// without one: the old end when `old`, else the new. `None` when it
+    /// isn't there, isn't text, or the path leaves the repository.
+    pub fn read_file(&self, span: Option<&Span>, path: &str, old: bool) -> Option<String> {
+        let relative = Path::new(path);
+        if relative.is_absolute()
+            || relative
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        let (base, head) = match span {
+            Some(span) => (span.old.clone(), span.new.clone()),
+            None => self.ends().ok()?,
+        };
+        let bytes = match if old { base } else { head } {
+            Point::Tree(None) => return None,
+            Point::Tree(Some(id)) => {
+                let tree = self.repo.find_tree(git2::Oid::from_str(&id).ok()?).ok()?;
+                let entry = tree.get_path(relative).ok()?;
+                let blob = self.repo.find_blob(entry.id()).ok()?;
+                blob.content().to_vec()
+            }
+            Point::Disk => std::fs::read(self.workdir().join(relative)).ok()?,
+        };
+        (!bytes.contains(&0)).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     fn snapshot(&self, end: &Point, keep: &dyn Fn(&str) -> bool) -> Result<crate::arch::Snapshot> {
         let mut snapshot = crate::arch::Snapshot::default();
         match end {
