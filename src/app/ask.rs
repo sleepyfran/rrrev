@@ -200,10 +200,6 @@ impl App {
             Some(selection) => selection,
             None => match self.current_row()? {
                 Row::Line { file, hunk, line } => (file, hunk, line, line),
-                Row::Note { note, .. } => {
-                    let n = self.notes.get(note)?;
-                    (n.file, n.hunk, n.line, n.line)
-                }
                 Row::Hunk { file, hunk } => (
                     file,
                     hunk,

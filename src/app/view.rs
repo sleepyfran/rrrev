@@ -1,5 +1,5 @@
-//! What the diff pane shows: one page at a time (a file, or a group of the
-//! review plan), folds, focus and scrolling.
+//! What the diff pane shows: one page at a time (a file, or a stack layer
+//! or a group of one), folds, focus and scrolling.
 
 use super::{App, Focus, Mode, StackPlace, View};
 use crate::diff::LineKind;
@@ -9,7 +9,7 @@ use crate::text::{wrap_words, wrapped_height};
 /// One visible row of the current page, pointing back into the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
-    /// One line of a plan group's header (title, then rationale, wrapped to
+    /// One line of a stack page's header (title, then rationale, wrapped to
     /// the pane); these rows open its page.
     Group {
         group: usize,
@@ -39,12 +39,6 @@ pub enum Row {
         id: u64,
         line: usize,
     },
-    /// An agent note (an index into `App::notes`), under the code it's about.
-    Note {
-        file: usize,
-        hunk: usize,
-        note: usize,
-    },
     /// A folded run of plumbing lines in a hunk that also changes code,
     /// standing for the hunk's lines from `start` on (see `plumbing_runs`).
     Plumbing {
@@ -63,7 +57,6 @@ impl Row {
             | Row::Line { file, .. }
             | Row::Context { file, .. }
             | Row::Comment { file, .. }
-            | Row::Note { file, .. }
             | Row::Plumbing { file, .. } => Some(file),
         }
     }
@@ -74,7 +67,6 @@ impl Row {
             Row::Hunk { hunk, .. }
             | Row::Line { hunk, .. }
             | Row::Context { hunk, .. }
-            | Row::Note { hunk, .. }
             | Row::Plumbing { hunk, .. } => Some(hunk),
         }
     }
@@ -107,19 +99,15 @@ impl App {
             0 => usize::MAX,
             w => w.saturating_sub(GROUP_HEADER_INDENT).max(1),
         };
-        let title = match page.place {
-            None => format!("{}/{} {}", group + 1, self.pages().len(), page.title),
-            Some(place) => {
-                let (layers, layer) = (
-                    self.diff.sections.len(),
-                    &self.diff.sections[place.layer].title,
-                );
-                let layer = format!("{}/{layers} {layer}", place.layer + 1);
-                match place.group {
-                    None => layer,
-                    Some((i, count)) => format!("{layer} · {}/{count} {}", i + 1, page.title),
-                }
-            }
+        let place = page.place;
+        let (layers, layer) = (
+            self.diff.sections.len(),
+            &self.diff.sections[place.layer].title,
+        );
+        let layer = format!("{}/{layers} {layer}", place.layer + 1);
+        let title = match place.group {
+            None => layer,
+            Some((i, count)) => format!("{layer} · {}/{count} {}", i + 1, page.title),
         };
         let title = wrap_words(&title, width)
             .into_iter()
@@ -136,12 +124,10 @@ impl App {
             return String::new();
         };
         match p.place {
-            Some(StackPlace {
+            StackPlace {
                 layer,
                 group: Some(_),
-            }) => {
-                format!("{} › {}", self.diff.sections[layer].title, p.title)
-            }
+            } => format!("{} › {}", self.diff.sections[layer].title, p.title),
             _ => p.title.clone(),
         }
     }
@@ -154,8 +140,7 @@ impl App {
                 self.page_rank(self.page) + 1,
                 self.diff.files.len()
             ),
-            View::Plan => format!("group {}/{}", self.page + 1, self.plan.len()),
-            View::Stack => match self.stack.get(self.page).and_then(|p| p.place) {
+            View::Stack => match self.stack.get(self.page).map(|p| p.place) {
                 Some(place) => {
                     let layer = format!("layer {}/{}", place.layer + 1, self.diff.sections.len());
                     match place.group {
@@ -171,7 +156,7 @@ impl App {
     pub(super) fn page_count(&self) -> usize {
         match self.view {
             View::Files => self.diff.files.len(),
-            View::Plan | View::Stack => self.pages().len(),
+            View::Stack => self.pages().len(),
         }
     }
 
@@ -181,14 +166,14 @@ impl App {
             View::Files => (0..self.diff.files[page].hunks.len())
                 .map(|h| (page, h))
                 .collect(),
-            View::Plan | View::Stack => self.pages()[page].hunks.clone(),
+            View::Stack => self.pages()[page].hunks.clone(),
         }
     }
 
     pub(super) fn page_rows(&self, page: usize) -> Vec<Row> {
         match self.view {
             View::Files => self.file_rows(page),
-            View::Plan | View::Stack => self.group_rows(page),
+            View::Stack => self.group_rows(page),
         }
     }
 
@@ -211,7 +196,7 @@ impl App {
         rows
     }
 
-    /// A plan group: its title, then its hunks with a file header wherever
+    /// A stack page: its title, then its hunks with a file header wherever
     /// the file changes. Folded files show only that header.
     fn group_rows(&self, group: usize) -> Vec<Row> {
         let header = self.group_header(group).len();
@@ -229,7 +214,7 @@ impl App {
         rows
     }
 
-    /// A hunk's header and lines, with each comment and agent note under the
+    /// A hunk's header and lines, with each comment under the
     /// line it ends on, between any extra context shown above and below.
     fn push_hunk_rows(&self, rows: &mut Vec<Row>, file: usize, hunk: usize) {
         if self.is_hunk_folded(file, hunk) {
@@ -258,7 +243,7 @@ impl App {
                 }
                 continue;
             }
-            // A hidden removal's comments and notes stay, under the line above.
+            // A hidden removal's comments stay, under the line above.
             if self.show_removals || h.lines[line].kind != LineKind::Removed {
                 rows.push(Row::Line { file, hunk, line });
             }
@@ -268,12 +253,6 @@ impl App {
                 .iter()
                 .filter(|c| c.hunk == h.id && c.end.min(last) == line);
             rows.extend(here.flat_map(|c| comment_rows(file, c)));
-            let notes = self
-                .notes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| (n.file, n.hunk, n.line) == (file, hunk, line));
-            rows.extend(notes.map(|(note, _)| Row::Note { file, hunk, note }));
         }
         rows.extend(below.into_iter().map(|no| Row::Context { file, hunk, no }));
     }
@@ -484,7 +463,7 @@ impl App {
     }
 
     /// Whether a plumbing run shows as one row: until opened, and unless a
-    /// comment or agent note sits on one of its lines.
+    /// comment sits on one of its lines.
     pub fn is_run_folded(&self, file: usize, hunk: usize, run: &std::ops::Range<usize>) -> bool {
         let id = &self.hunk(file, hunk).id;
         let commented = self
@@ -492,11 +471,7 @@ impl App {
             .comments()
             .iter()
             .any(|c| c.hunk == *id && c.start < run.end && run.start <= c.end);
-        let noted = self
-            .notes
-            .iter()
-            .any(|n| (n.file, n.hunk) == (file, hunk) && run.contains(&n.line));
-        !self.open_runs.contains(&(file, hunk, run.start)) && !commented && !noted
+        !self.open_runs.contains(&(file, hunk, run.start)) && !commented
     }
 
     pub fn is_hunk_folded(&self, file: usize, hunk: usize) -> bool {
@@ -673,15 +648,6 @@ impl App {
                     label + comment.text.lines().nth(line).unwrap_or("").chars().count(),
                 )
             }
-            Row::Note { note, .. } => {
-                let Some(note) = self.notes.get(note) else {
-                    return 1;
-                };
-                (
-                    self.comment_column(),
-                    NOTE_LABEL.chars().count() + note.text.chars().count(),
-                )
-            }
             Row::Group { .. } | Row::File { .. } | Row::Hunk { .. } | Row::Plumbing { .. } => {
                 return 1;
             }
@@ -695,9 +661,6 @@ impl App {
         self.viewport_width.saturating_sub(column)
     }
 }
-
-/// Leads an agent note's text.
-pub const NOTE_LABEL: &str = "Claude: ";
 
 /// Columns a group header line gives to its `▌ ` bar, plus one spare.
 const GROUP_HEADER_INDENT: usize = 3;

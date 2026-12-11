@@ -36,7 +36,7 @@ impl App {
         self.jump_in_file(target.map(|(idx, _)| idx), "First hunk in this file");
     }
 
-    /// `]f`: the next file, plan group, or stack page, in the order the
+    /// `]f`: the next file or stack page, in the order the
     /// sidebar lists them. At the last one, stays put rather than jumping
     /// back to the top.
     pub(super) fn next_page(&mut self, n: usize) {
@@ -62,7 +62,7 @@ impl App {
     fn page_noun(&self) -> &'static str {
         match self.view {
             View::Files => "file",
-            View::Plan | View::Stack => "group",
+            View::Stack => "group",
         }
     }
 
@@ -81,13 +81,12 @@ impl App {
     }
 
     pub(super) fn jump_comment(&mut self, n: usize, forward: bool) {
-        // Agent notes are stops too: they're comments waiting to be written.
         let stops = self.stops(
-            |row| matches!(row, Row::Comment { line: 0, .. } | Row::Note { .. }),
-            |file| self.has_comments_in_hunks(file) || self.notes.iter().any(|n| n.file == file),
+            |row| matches!(row, Row::Comment { line: 0, .. }),
+            |file| self.has_comments_in_hunks(file),
         );
         if !self.jump_to_stop(&stops, n, forward) {
-            self.message = Some("No more comments or notes in this direction".to_string());
+            self.message = Some("No more comments in this direction".to_string());
         }
     }
 
@@ -295,7 +294,7 @@ mod tests {
         app.update(Action::NextComment(1));
         assert_eq!(
             app.message.as_deref(),
-            Some("No more comments or notes in this direction")
+            Some("No more comments in this direction")
         );
         app.update(Action::PrevComment(1));
         assert_eq!(position(&app), (0, 7));

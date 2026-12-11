@@ -4,8 +4,8 @@
 
 - [x] `?` help overlay listing every keybinding and `:` command.
 - [x] `/` search across the whole diff, with `n` / `N` for next and previous match.
-- [x] Stop the `claude` process when quitting during `:organize`.
-- [x] Cancel a running `:organize`, and clear a saved plan (`:organize cancel`, `:organize clear`).
+- [x] Stop the `claude` process when quitting during a walkthrough or a question.
+- [x] Drop `:organize`, its plan view (`gp`) and its inline agent notes: `.rrrev/arch.toml` and `L` order the review now.
 
 ## From the native-review-tool demos
 
@@ -13,7 +13,6 @@
 - [x] Breadcrumbs: the definitions around the cursor, and on each hunk header.
 - [x] Read past a hunk: `[e` / `]e` for 20 more lines, `ze` for the whole function.
 - [x] Ask the AI about a line, selection or hunk, in a side panel (`a`).
-- [x] Agent notes from `:organize`, inline, to turn into comments or dismiss.
 - [x] What you went through (good / read on screen / not seen) and a verdict (`S`).
 - [x] Copy every comment for an agent (`Y`); copy lines (`y`).
 - [x] A real parser (tree-sitter) for the scopes: Rust, Python, JS, TS/TSX, Go, Java, C, C++, C#, Ruby, Swift, Kotlin, Lua and F#, once enabled with `rrrev lang enable`; other files still go by indentation.
@@ -26,7 +25,7 @@
 - [x] GitHub mode, the basics: `rrrev pr [number|url|branch]` (or a picker of the open ones) fetches a PR and checks it out in its own worktree (`.git/rrrev/worktrees/pr-N`) for the LSPs; `p` on the verdict page posts the verdict and comments as one review.
 - [x] In a stack, `ga` / `:arch` shows the layer the cursor is in; `:arch all` shows the whole stack and `:arch layer` goes back.
 - [x] `L` groups the files list under the layers of `.rrrev/arch.toml`, top layer first, without opening `:arch`; off by default and only offered when the file exists. `]f` / `[f` and `]u` / `[u` follow the grouped order.
-- [x] In a stack, `L` splits each stack layer into the layers of `.rrrev/arch.toml` its files are in, as groups under it in the stack view, and `L` again puts it back whole. A layer `:organize` planned keeps its plan. From `gf` it goes back to the stack split.
+- [x] In a stack, `L` splits each stack layer into the layers of `.rrrev/arch.toml` its files are in, as groups under it in the stack view, and `L` again puts it back whole. From `gf` it goes back to the stack split.
 - [ ] The files list by layer reads `.rrrev/arch.toml` once at start, so edits to it need a restart.
 - [ ] GitHub mode, the rest: the PR queue, CI checks, existing review threads, merging, and picking up new pushes without restarting.
 
@@ -61,4 +60,3 @@
 - [ ] Comments made in the `I` view anchor to its hunks, so the stack view doesn't show them (they still export).
 - [ ] Compare with any jj operation (`:since <op>`), e.g. the one an agent reports.
 - [ ] More diff sources behind `DiffSource` (`src/diff/mod.rs`): a diff piped in on stdin (needs keys read from `/dev/tty`).
-- [ ] Let the organizer split large hunks across groups (it works on whole hunks today).

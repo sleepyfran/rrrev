@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use super::View;
 use super::column::FindChar;
+use crate::agent::DiffRequest;
 use crate::ask::AskRequest;
 use crate::diff::Source;
 use crate::export::Format;
-use crate::organizer::OrganizeRequest;
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,10 +62,10 @@ pub enum Action {
     OpenAllFolds,
     CloseAllFolds,
     ToggleReviewed,
-    /// `R`: everything on the current page, a file or a plan group; in the
-    /// stack, the file under the cursor.
+    /// `R`: the file under the cursor, on the current page; on a stack
+    /// page's header, the whole page.
     TogglePageReviewed,
-    /// `gs` / `gp` / `gf`: the stack's layers, the plan, or the files.
+    /// `gs` / `gf`: the stack's layers, or the files.
     ShowView(View),
     /// `]s` / `[s`: the next / previous stack layer.
     NextLayer(usize),
@@ -242,22 +242,13 @@ pub enum Effect {
         format: Format,
         path: Option<PathBuf>,
     },
-    /// Plan the review in the background, then call `finish_organize` with
-    /// the same `job`.
-    Organize {
-        job: u64,
-        request: OrganizeRequest,
-    },
-    /// Stop that job; its result, if one still arrives, is ignored.
-    CancelOrganize {
-        job: u64,
-    },
     /// Write a walkthrough in the background, then call `finish_walkthrough`
     /// with the same `job`.
     WalkThrough {
         job: u64,
-        request: OrganizeRequest,
+        request: DiffRequest,
     },
+    /// Stop that job; its result, if one still arrives, is ignored.
     CancelWalkThrough {
         job: u64,
     },

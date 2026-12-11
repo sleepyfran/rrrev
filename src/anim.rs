@@ -411,7 +411,7 @@ impl Animator {
                     | Row::Line { file, hunk, .. }
                     | Row::Context { file, hunk, .. }
                     | Row::Plumbing { file, hunk, .. } => glint.hunks.contains(&(file, hunk)),
-                    Row::Group { .. } | Row::Comment { .. } | Row::Note { .. } => false,
+                    Row::Group { .. } | Row::Comment { .. } => false,
                 };
                 if hit {
                     sweep(buf, rect, t, self.glint_colors);
@@ -420,7 +420,7 @@ impl Animator {
         }
     }
 
-    /// Sweeps across sidebar entries (files, or plan groups) holding hunks
+    /// Sweeps across sidebar entries (files, or stack pages) holding hunks
     /// just marked reviewed.
     pub fn glint_sidebar(&self, buf: &mut Buffer, app: &App, entries: &[(usize, Rect)]) {
         for glint in &self.glints {
@@ -428,7 +428,7 @@ impl Animator {
             for &(idx, rect) in entries {
                 let hit = match app.view {
                     View::Files => glint.hunks.iter().any(|&(f, _)| f == idx),
-                    View::Plan | View::Stack => app.pages()[idx]
+                    View::Stack => app.pages()[idx]
                         .hunks
                         .iter()
                         .any(|h| glint.hunks.contains(h)),

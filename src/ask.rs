@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use crate::organizer::Cancel;
+use crate::agent::Cancel;
 
 /// Something that answers questions about the code being reviewed. The
 /// `claude` CLI is the only one today. Runs on a background thread, so it may

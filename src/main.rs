@@ -1,3 +1,4 @@
+mod agent;
 mod anim;
 mod app;
 mod appearance;
@@ -15,7 +16,6 @@ mod keymap;
 mod languages;
 mod lsp;
 mod markdown;
-mod organizer;
 mod pr_picker;
 mod review;
 mod rex;
@@ -46,6 +46,8 @@ use ratatui::{
     },
 };
 
+use agent::Cancel;
+use agent::claude::ClaudeCli;
 use anim::Animator;
 use app::{App, Effect};
 use appearance::Appearance;
@@ -55,8 +57,6 @@ use diff::git::{DiffSpec, GitSource, JjReview};
 use export::{CommentSink, FileSink, Format};
 use highlight::Highlighter;
 use keymap::KeyHandler;
-use organizer::claude::ClaudeCli;
-use organizer::{Cancel, Organizer, Plan};
 use review::ReviewState;
 use walkthrough::{Narrator, Walkthrough};
 
@@ -306,7 +306,6 @@ fn main() -> Result<()> {
             app.set_appearance(appearance);
             app.set_theme(theme);
             let claude = Arc::new(ClaudeCli::from_env());
-            let organizer: Arc<dyn Organizer> = claude.clone();
             let narrator: Arc<dyn Narrator> = claude.clone();
             let assistant: Arc<dyn Assistant> = claude;
             let highlighter = Highlighter::new(app.theme, app.appearance);
@@ -317,7 +316,6 @@ fn main() -> Result<()> {
                 &state_file,
                 &source,
                 Ai {
-                    organizer,
                     narrator,
                     assistant,
                 },
@@ -396,8 +394,6 @@ fn load_on_screen(
 /// pick up background results.
 const TICK: Duration = Duration::from_millis(100);
 
-/// What a background organizer run sends back: its job id and its answer.
-type PlanResult = (u64, Result<Plan>);
 /// What a background walkthrough run sends back: its job id and its answer.
 type WalkthroughResult = (u64, Result<Walkthrough>);
 /// What a background question sends back: its job id and the answer.
@@ -414,9 +410,8 @@ type PostResult = Result<github::Posted>;
 /// architecture, or `None` when the project has no config.
 type ArchResult = (u64, Result<Option<Vec<arch::ViewArch>>>);
 
-/// The AI behind `:organize`, `:walkthrough` and the ask panel.
+/// The AI behind `:walkthrough` and the ask panel.
 struct Ai {
-    organizer: Arc<dyn Organizer>,
     narrator: Arc<dyn Narrator>,
     assistant: Arc<dyn Assistant>,
 }
@@ -445,7 +440,6 @@ fn run(
     lsp: &mut lsp::Lsp,
 ) -> Result<()> {
     let mut keys = KeyHandler::default();
-    let (plans_tx, plans): (Sender<PlanResult>, Receiver<PlanResult>) = mpsc::channel();
     let (answers_tx, answers): (Sender<AskResult>, Receiver<AskResult>) = mpsc::channel();
     let (walks_tx, walks): (Sender<WalkthroughResult>, Receiver<WalkthroughResult>) =
         mpsc::channel();
@@ -453,7 +447,6 @@ fn run(
     let (reviews_tx, reviews): (Sender<ReviewLoad>, Receiver<ReviewLoad>) = mpsc::channel();
     let (archs_tx, archs): (Sender<ArchResult>, Receiver<ArchResult>) = mpsc::channel();
     let (posts_tx, posts): (Sender<PostResult>, Receiver<PostResult>) = mpsc::channel();
-    let mut running: Option<Running> = None;
     let mut asking: Option<Running> = None;
     let mut walking: Option<Running> = None;
     let mut anim = Animator::from_env();
@@ -481,12 +474,6 @@ fn run(
 
         if let Some(mode) = appearance.changed() {
             app.set_appearance(mode);
-        }
-        while let Ok((job, result)) = plans.try_recv() {
-            if running.as_ref().is_some_and(|r| r.job == job) {
-                running = None;
-            }
-            app.finish_organize(job, result);
         }
         while let Ok((job, result)) = walks.try_recv() {
             if walking.as_ref().is_some_and(|r| r.job == job) {
@@ -720,29 +707,6 @@ fn run(
                     Err(e) => format!("error: {e:#}"),
                 });
             }
-            Some(Effect::Organize { job, request }) => {
-                let (organizer, done, cancel) = (
-                    Arc::clone(&ai.organizer),
-                    plans_tx.clone(),
-                    Cancel::default(),
-                );
-                let token = cancel.clone();
-                let thread = thread::spawn(move || {
-                    let _ = done.send((job, organizer.organize(&request, &token)));
-                });
-                running = Some(Running {
-                    job,
-                    cancel,
-                    thread,
-                });
-            }
-            Some(Effect::CancelOrganize { job }) => {
-                // The thread kills the process and exits shortly; the app
-                // ignores whatever it sends back.
-                if let Some(run) = running.take_if(|r| r.job == job) {
-                    run.cancel.cancel();
-                }
-            }
             Some(Effect::WalkThrough { job, request }) => {
                 let (narrator, done, cancel) = (
                     Arc::clone(&ai.narrator),
@@ -857,7 +821,7 @@ fn run(
         }
     }
     // Don't leave an AI process running after we're gone.
-    for run in [running, asking, walking].into_iter().flatten() {
+    for run in [asking, walking].into_iter().flatten() {
         run.stop();
     }
     Ok(())

@@ -60,7 +60,6 @@ impl KeyHandler {
             },
             (Some('g'), KeyCode::Char('g')) => Action::Top,
             (Some('g'), KeyCode::Char('s')) => Action::ShowView(View::Stack),
-            (Some('g'), KeyCode::Char('p')) => Action::ShowView(View::Plan),
             (Some('g'), KeyCode::Char('f')) => Action::ShowView(View::Files),
             (Some('g'), KeyCode::Char('c')) => Action::ListComments,
             (Some('g'), KeyCode::Char('d')) => Action::GoTo(GoTo::Definition),

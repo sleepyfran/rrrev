@@ -6,10 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
-use super::plan::Job;
-use super::{App, Effect, Row, WalkthroughAction};
+use super::{App, Effect, Job, Row, WalkthroughAction};
+use crate::agent::DiffRequest;
 use crate::diff::{HunkId, LineKind};
-use crate::organizer::OrganizeRequest;
 use crate::walkthrough::Walkthrough;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,8 +385,7 @@ impl App {
             id: self.next_job,
             started: Instant::now(),
         };
-        let request =
-            OrganizeRequest::from_files(&self.target_title(layer), &self.diff, files.clone());
+        let request = DiffRequest::from_files(&self.target_title(layer), &self.diff, files.clone());
         self.effect = Some(Effect::WalkThrough {
             job: job.id,
             request,

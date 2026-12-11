@@ -18,12 +18,11 @@ mod lookup;
 mod marks;
 mod mode;
 mod navigation;
-mod notes;
-mod plan;
 mod post;
 mod reload;
 mod search;
 mod since;
+mod stack;
 mod theme;
 mod verdict;
 mod view;
@@ -45,13 +44,12 @@ pub use layers::LayerGroup;
 pub use lookup::{Hover, ReferencesMenu, hover_text};
 pub use marks::Progress;
 pub use mode::{AskTarget, CommentTarget, Focus, Mode, View};
-pub use notes::PlacedNote;
-pub use plan::{Job, StackPlace};
 pub use post::PostReview;
 pub use search::find_matches;
+pub use stack::StackPlace;
 pub use theme::ThemePicker;
 pub use verdict::LineStats;
-pub use view::{NOTE_LABEL, Row};
+pub use view::Row;
 pub use walkthrough::{Deck, ShownHunk, SlideKind};
 
 use std::collections::HashMap;
@@ -62,17 +60,23 @@ use crate::input::InputAction;
 use crate::review::ReviewState;
 use crate::theme::{Palette, Theme};
 
+/// An AI run in progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Job {
+    /// Matches the run's result to it, so a cancelled run's late answer is
+    /// told apart from the current one's.
+    pub id: u64,
+    pub started: std::time::Instant,
+}
+
 pub struct App {
     pub title: String,
     pub diff: Diff,
     pub review: ReviewState,
     pub view: View,
-    /// The organizer's plan placed on a plain diff; empty until there is one,
-    /// and always in a stack, whose layers hold their own plans.
-    pub plan: Vec<plan::PlanPage>,
-    /// A stack's pages, layer by layer, each layer's split into its plan's
-    /// groups once organized; empty for a plain diff.
-    pub stack: Vec<plan::PlanPage>,
+    /// A stack's pages, layer by layer, each split by `L` into the layers
+    /// of `.rrrev/arch.toml` while that's on; empty for a plain diff.
+    pub stack: Vec<stack::StackPage>,
     /// What the diff pane shows: a file index, or an index into `pages()`.
     pub page: usize,
     /// Rows of the current page.
@@ -108,11 +112,7 @@ pub struct App {
     /// the title bar to say so for a moment.
     pub updated: Option<std::time::Instant>,
     pub effect: Option<Effect>,
-    /// The organizer run in progress, if any.
-    pub organizing: Option<Job>,
-    /// The stack layer that run is planning; `None` for a plain diff.
-    organizing_layer: Option<usize>,
-    /// Id for the next organizer or walkthrough run.
+    /// Id for the next walkthrough run.
     next_job: u64,
     /// The walkthrough run in progress, if any.
     pub walking: Option<Job>,
@@ -148,8 +148,6 @@ pub struct App {
     pub switching: Option<std::time::Instant>,
     /// Extra lines of the file shown around hunks, by `(file, hunk)`.
     pub expanded: HashMap<(usize, usize), context::Expansion>,
-    /// The AI's notes from the plan, placed on the diff.
-    pub notes: Vec<PlacedNote>,
     /// Questions asked about the code, and their answers.
     pub ask: AskPanel,
     /// Whether the verdict page is open.
@@ -214,7 +212,6 @@ impl App {
             diff,
             review,
             view: View::Files,
-            plan: Vec::new(),
             stack: Vec::new(),
             page: 0,
             rows: Vec::new(),
@@ -235,8 +232,6 @@ impl App {
             lsp_status: None,
             updated: None,
             effect: None,
-            organizing: None,
-            organizing_layer: None,
             next_job: 0,
             walking: None,
             walking_files: 0..0,
@@ -252,7 +247,6 @@ impl App {
             source_generation: 0,
             switching: None,
             expanded: HashMap::new(),
-            notes: Vec::new(),
             ask: AskPanel::default(),
             show_verdict: false,
             theme: Theme::terminal(),
@@ -287,21 +281,11 @@ impl App {
         app.hunk_folds = (0..app.diff.files.len())
             .map(|f| app.plumbing_folds(f))
             .collect();
-        // A stack follows its layers, each in its plan's groups once
-        // organized; a review that has a plan picks up in it.
-        let followed = app.follow_plan();
-        app.place_plan();
-        if !app.is_stack() && app.plan.is_empty() && app.review.plan().is_some() {
-            app.message = Some("Saved plan is for another diff: :organize to replan".to_string());
-        } else {
-            app.message = app.plan_status(followed);
-        }
+        // A stack follows its layers.
+        app.place_stack();
         if !app.stack.is_empty() {
             app.view = View::Stack;
-        } else if !app.plan.is_empty() {
-            app.view = View::Plan;
         }
-        app.place_notes();
         app.open_page(0, 0);
         app
     }
@@ -553,11 +537,11 @@ impl App {
     }
 
     /// The file under the cursor: the page itself in the files view, the
-    /// cursor row's file in the plan view (none on a group header).
+    /// cursor row's file in the stack view (none on a page header).
     pub fn current_file(&self) -> Option<usize> {
         match self.view {
             View::Files => (self.page < self.diff.files.len()).then_some(self.page),
-            View::Stack | View::Plan => self.current_row().and_then(Row::file),
+            View::Stack => self.current_row().and_then(Row::file),
         }
     }
 
@@ -618,7 +602,7 @@ mod tests {
             Action::NextFile(1),
             Action::NextUnreviewed(1),
             Action::TogglePageReviewed,
-            Action::ShowView(View::Plan),
+            Action::ShowView(View::Stack),
             Action::NextLayer(1),
             Action::StartComment,
             Action::NextComment(1),

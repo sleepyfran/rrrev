@@ -7,13 +7,14 @@ use std::collections::HashSet;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::{Cancel, DiffRequest};
 use crate::diff::{Hunk, HunkId, LineKind};
-use crate::organizer::{Cancel, OrganizeRequest};
 
 /// Something that can walk a reviewer through a diff. The `claude` CLI is
-/// the only one today. Runs on a background thread, like the organizer.
+/// the only one today. Runs on a background thread, so it may block, but
+/// should give up soon after `cancel` fires.
 pub trait Narrator: Send + Sync {
-    fn walk_through(&self, request: &OrganizeRequest, cancel: &Cancel) -> Result<Walkthrough>;
+    fn walk_through(&self, request: &DiffRequest, cancel: &Cancel) -> Result<Walkthrough>;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

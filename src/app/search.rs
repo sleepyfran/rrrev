@@ -124,7 +124,6 @@ impl App {
             Row::Comment { id, line, .. } => {
                 self.review.comment(id)?.text.lines().nth(line)?.to_string()
             }
-            Row::Note { note, .. } => self.notes.get(note)?.text.clone(),
             Row::Plumbing { .. } => return None,
         })
     }

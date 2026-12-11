@@ -6,7 +6,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::diff::HunkId;
-use crate::organizer::Plan;
 use crate::walkthrough::Walkthrough;
 
 const VERSION: u32 = 1;
@@ -22,15 +21,9 @@ pub struct ReviewState {
     comments: Vec<Comment>,
     #[serde(default)]
     next_comment_id: u64,
-    /// The organizer's latest plan, as it returned it.
-    #[serde(default)]
-    plan: Option<Plan>,
     /// Per hunk, the indices of its changed lines that have been on screen.
     #[serde(default)]
     seen: BTreeMap<HunkId, BTreeSet<usize>>,
-    /// Agent notes the reviewer dismissed, by [`note_key`].
-    #[serde(default)]
-    dismissed_notes: BTreeSet<String>,
     /// How the review ends, once the reviewer says.
     #[serde(default)]
     verdict: Option<Verdict>,
@@ -89,11 +82,6 @@ pub struct Verdict {
     /// A word to the author; may be empty.
     #[serde(default)]
     pub message: String,
-}
-
-/// Identifies an agent note across runs: its hunk and its text.
-pub fn note_key(hunk: &HunkId, text: &str) -> String {
-    format!("{}:{}", hunk.as_str(), text.trim())
 }
 
 impl ReviewState {
@@ -164,19 +152,6 @@ impl ReviewState {
         self.dirty |= self.comments.len() != before;
     }
 
-    pub fn plan(&self) -> Option<&Plan> {
-        self.plan.as_ref()
-    }
-
-    pub fn set_plan(&mut self, plan: Plan) {
-        self.plan = Some(plan);
-        self.dirty = true;
-    }
-
-    pub fn clear_plan(&mut self) {
-        self.dirty |= self.plan.take().is_some();
-    }
-
     pub fn walkthrough(&self) -> Option<&Walkthrough> {
         self.walkthrough.as_ref()
     }
@@ -223,14 +198,6 @@ impl ReviewState {
         let before = set.len();
         set.extend(lines);
         self.dirty |= set.len() != before;
-    }
-
-    pub fn is_note_dismissed(&self, key: &str) -> bool {
-        self.dismissed_notes.contains(key)
-    }
-
-    pub fn dismiss_note(&mut self, key: String) {
-        self.dirty |= self.dismissed_notes.insert(key);
     }
 
     pub fn verdict(&self) -> Option<&Verdict> {
@@ -357,17 +324,29 @@ mod tests {
     }
 
     #[test]
+    fn loads_state_with_a_plan_from_the_old_organizer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::write(
+            &path,
+            r#"{ "version": 1, "reviewed": ["abc"], "plan": { "groups": [] }, "dismissed_notes": ["x"] }"#,
+        )
+        .unwrap();
+        let state = ReviewState::load(&path).unwrap();
+        assert_eq!(state.reviewed.len(), 1);
+    }
+
+    #[test]
     fn loads_state_saved_before_comments_existed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         fs::write(&path, r#"{ "version": 1, "reviewed": ["abc"] }"#).unwrap();
         let state = ReviewState::load(&path).unwrap();
         assert!(state.comments().is_empty());
-        assert!(state.plan().is_none());
     }
 
     #[test]
-    fn seen_lines_notes_and_verdict_round_trip() {
+    fn seen_lines_and_verdict_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         let id = some_id();
@@ -377,7 +356,6 @@ mod tests {
         // Lines already seen change nothing.
         state.mark_seen(&id, [2]);
         assert!(!state.take_dirty());
-        state.dismiss_note(note_key(&id, "watch out "));
         state.set_verdict(Some(Verdict {
             kind: VerdictKind::Approve,
             message: "ship it".into(),
@@ -386,7 +364,6 @@ mod tests {
 
         let loaded = ReviewState::load(&path).unwrap();
         assert!(loaded.is_seen(&id, 2) && !loaded.is_seen(&id, 1));
-        assert!(loaded.is_note_dismissed(&note_key(&id, "watch out")));
         assert_eq!(loaded.verdict().unwrap().kind, VerdictKind::Approve);
         let json = std::fs::read_to_string(&path).unwrap();
         assert!(json.contains("\"approve\""));

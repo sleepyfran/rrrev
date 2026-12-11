@@ -935,14 +935,6 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
         1 => "1 comment · ".to_string(),
         n => format!("{n} comments · "),
     };
-    let organizing = match app.organizing {
-        Some(job) => format!(
-            "{} organizing… {}s · ",
-            spinner(job.started),
-            job.started.elapsed().as_secs()
-        ),
-        None => String::new(),
-    };
     let walking = match app.walking {
         Some(job) => format!(
             "{} writing the walkthrough… {}s · ",
@@ -977,7 +969,7 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
     });
     let badge_width = badge.as_ref().map_or(0, |b| b.content.chars().count() + 1);
     let right = format!(
-        "{switching}{organizing}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
+        "{switching}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
         progress.reviewed, progress.total
     );
     // In a narrow pane the status on the right matters more than the title.
@@ -1067,9 +1059,9 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-/// The file list or the plan, docked at the left of `area` or as a pop-up
+/// The file list or the stack, docked at the left of `area` or as a pop-up
 /// centred over it. Returns where it was drawn, and where each entry shown
-/// (by file or group index) went.
+/// (by file or page index) went.
 fn render_sidebar(
     frame: &mut Frame,
     area: Rect,
@@ -1078,7 +1070,6 @@ fn render_sidebar(
 ) -> (Rect, Vec<(usize, Rect)>) {
     match app.view {
         View::Files => render_files_sidebar(frame, area, app, popup),
-        View::Plan => render_plan_sidebar(frame, area, app, popup),
         View::Stack => render_stack_sidebar(frame, area, app, popup),
     }
 }
@@ -1171,60 +1162,9 @@ fn sidebar_start(selected: Option<usize>, height: usize) -> usize {
     selected.map_or(0, |s| (s + 1).saturating_sub(height))
 }
 
-fn render_plan_sidebar(
-    frame: &mut Frame,
-    area: Rect,
-    app: &App,
-    popup: bool,
-) -> (Rect, Vec<(usize, Rect)>) {
-    let (outer, inner) = sidebar_frame(frame, area, app, "Plan", app.plan.len(), popup, None);
-    let focused = app.focus == Focus::Sidebar;
-    let height = inner.height as usize;
-    let first = sidebar_start(Some(app.page), height);
-    let mut entries = Vec::new();
-    for (offset, (idx, group)) in app
-        .plan
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(height)
-        .enumerate()
-    {
-        let progress = app.group_progress(idx);
-        let count = format!(" {}/{}", progress.reviewed, progress.total);
-        // Number, space, review mark, space.
-        let number = format!("{:>2}", idx + 1);
-        let title_width = (inner.width as usize).saturating_sub(number.len() + 3 + count.len());
-        let title = truncate_right(&group.title, title_width);
-        let pad = title_width.saturating_sub(title.chars().count());
-        let line = Line::from(vec![
-            Span::raw(number).dim(),
-            Span::raw(" "),
-            progress_mark(progress, &app.palette),
-            Span::raw(" "),
-            Span::raw(title),
-            Span::raw(" ".repeat(pad)),
-            Span::raw(count).dim(),
-        ]);
-        entries.push((
-            idx,
-            sidebar_row(
-                frame,
-                &app.palette,
-                inner,
-                offset,
-                line,
-                idx == app.page,
-                focused,
-            ),
-        ));
-    }
-    (outer, entries)
-}
-
-/// The stack, a line per layer. A layer the organizer planned, or that `L`
-/// split by the files' layers, lists its groups under it, and those are the
-/// pages; any other layer is one itself.
+/// The stack, a line per layer. A layer that `L` split by the files'
+/// layers lists its groups under it, and those are the pages; any other
+/// layer is one itself.
 fn render_stack_sidebar(
     frame: &mut Frame,
     area: Rect,
@@ -1232,7 +1172,7 @@ fn render_stack_sidebar(
     popup: bool,
 ) -> (Rect, Vec<(usize, Rect)>) {
     enum Item {
-        /// The layer's line, and the page it is when it isn't planned.
+        /// The layer's line, and the page it is when it isn't split.
         Layer {
             layer: usize,
             page: Option<usize>,
@@ -1244,7 +1184,7 @@ fn render_stack_sidebar(
     }
     let mut items = Vec::new();
     for (page, p) in app.stack.iter().enumerate() {
-        let Some(place) = p.place else { continue };
+        let place = p.place;
         if place.group.is_none_or(|(index, _)| index == 0) {
             items.push(Item::Layer {
                 layer: place.layer,
@@ -1566,7 +1506,6 @@ fn row_lines(
         Row::Line { file, hunk, line } => diff_line(app, highlighter, file, hunk, line, at),
         Row::Context { file, hunk, no } => context_line(app, highlighter, file, hunk, no, at),
         Row::Comment { id, line, .. } => comment_line(app, id, line),
-        Row::Note { note, .. } => note_line(app, note),
         row => vec![row_line(app, row)],
     }
 }
@@ -1703,14 +1642,6 @@ fn row_line(app: &App, row: Row) -> Line<'static> {
             if above > 0 || below > 0 {
                 hidden.push("ze function".to_string());
             }
-            // A neighbouring hunk on another page: what's past it is there.
-            for (gap, near) in [(above, true), (below, false)] {
-                if gap == 0
-                    && let Some(at) = app.elsewhere(file, hunk, near)
-                {
-                    hidden.push(format!("{} {at} · gf", if near { "↑" } else { "↓" }));
-                }
-            }
             if !hidden.is_empty() && app.diff.context_source(file).is_some() {
                 spans.push(Span::raw(format!("  ⋯ {}", hidden.join(" · "))).dim());
             }
@@ -1746,7 +1677,7 @@ fn row_line(app: &App, row: Row) -> Line<'static> {
                 line
             }
         }
-        Row::Line { .. } | Row::Context { .. } | Row::Comment { .. } | Row::Note { .. } => {
+        Row::Line { .. } | Row::Context { .. } | Row::Comment { .. } => {
             unreachable!("drawn by row_lines")
         }
     }
@@ -2028,24 +1959,6 @@ fn with_cursor(mut segments: Vec<Segment>, at: Option<Range<usize>>) -> Vec<Segm
     emphasize(segments, &[at], style)
 }
 
-/// An agent note, set out like a comment but in the AI's colour.
-fn note_line(app: &App, note: usize) -> Vec<Line<'static>> {
-    let p = app.palette;
-    let Some(n) = app.notes.get(note) else {
-        return vec![Line::default()];
-    };
-    let indent = Span::raw(" ".repeat(app.code_column() - 2));
-    let color = Style::new().fg(p.magenta);
-    let gutter = vec![indent.clone(), Span::styled("┃ ◆ ", color)];
-    let hang = vec![indent, Span::styled("┃   ", color)];
-    let mut spans = vec![Span::styled(crate::app::NOTE_LABEL, color.bold())];
-    spans.extend(highlighted(
-        vec![(Style::new().italic(), n.text.clone())],
-        app,
-    ));
-    hanging(app, gutter, hang, spans)
-}
-
 /// The file view's file, which side of the diff it is, and the definitions
 /// around the cursor.
 fn render_file_crumbs(frame: &mut Frame, area: Rect, app: &App, view: &FileView) {
@@ -2194,16 +2107,13 @@ fn render_breadcrumbs(frame: &mut Frame, area: Rect, app: &App) {
             .into_iter()
             .map(|s| s.label)
             .collect(),
-        Row::Hunk { file, hunk } | Row::Note { file, hunk, .. } => {
-            let line = match row {
-                Row::Note { note, .. } => app.notes.get(note).map_or(0, |n| n.line),
-                _ => app
-                    .hunk(file, hunk)
-                    .lines
-                    .iter()
-                    .position(|l| l.kind != LineKind::Context)
-                    .unwrap_or(0),
-            };
+        Row::Hunk { file, hunk } => {
+            let line = app
+                .hunk(file, hunk)
+                .lines
+                .iter()
+                .position(|l| l.kind != LineKind::Context)
+                .unwrap_or(0);
             if app.hunk(file, hunk).lines.is_empty() {
                 Vec::new()
             } else {
@@ -2473,7 +2383,7 @@ fn render_verdict(frame: &mut Frame, area: Rect, app: &App) -> Rect {
 
     let comments = app.review.comments().len();
     let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-    let mut chips = vec![
+    let chips = vec![
         Span::styled(
             format!(" {} of {} hunks good ", progress.reviewed, progress.total),
             Style::new().reversed(),
@@ -2484,13 +2394,6 @@ fn render_verdict(frame: &mut Frame, area: Rect, app: &App) -> Rect {
             Style::new().fg(p.yellow).reversed(),
         ),
     ];
-    if !app.notes.is_empty() {
-        chips.push(Span::raw(" "));
-        chips.push(Span::styled(
-            format!(" {} ", plural(app.notes.len(), "agent note")),
-            Style::new().fg(p.magenta).reversed(),
-        ));
-    }
     lines.push(Line::from(chips));
     lines.push(Line::default());
 
@@ -2855,9 +2758,6 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
                 }
                 _ if app.file_view.is_some() => {
                     " ? help  ]c [c changes  / search  Enter nvim  q back to the diff "
-                }
-                _ if matches!(app.current_row(), Some(Row::Note { .. })) => {
-                    " c comment with this  dd dismiss  a ask about it  y copy "
                 }
                 _ if !app.show_removals => {
                     " removals hidden: - to show  ? help  r review  c comment  a ask  q quit "

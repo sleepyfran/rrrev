@@ -70,9 +70,7 @@ impl App {
             .as_ref()
             .map(|p| group_files(self.diff.files.iter().map(|f| f.path()).enumerate(), p));
         self.arch_config = project;
-        if self.is_stack() {
-            self.place_plan();
-        }
+        self.place_stack();
     }
 
     /// The config the stack splits its layers by, while `L` is on.
@@ -127,9 +125,9 @@ impl App {
         }
     }
 
-    /// `L`: the files list grouped by layer, or flat again. From the plan
-    /// it goes to the files list grouped. In a stack it splits each stack
-    /// layer into the files' layers, or puts it back whole.
+    /// `L`: the files list grouped by layer, or flat again. In a stack it
+    /// splits each stack layer into the files' layers, or puts it back
+    /// whole.
     pub(super) fn toggle_by_layer(&mut self) {
         if !self.has_layers() {
             self.message = Some(format!(
@@ -142,12 +140,7 @@ impl App {
             self.toggle_stack_split();
             return;
         }
-        if self.view != View::Files {
-            self.by_layer = true;
-            self.show_view(View::Files);
-        } else {
-            self.by_layer = !self.by_layer;
-        }
+        self.by_layer = !self.by_layer;
         self.message = Some(
             if self.by_layer {
                 "Files by layer"
@@ -162,7 +155,7 @@ impl App {
         let by_layer = self.view != View::Stack || !self.by_layer;
         self.reland(|app| {
             app.by_layer = by_layer;
-            app.place_plan();
+            app.place_stack();
         });
         if self.view != View::Stack {
             self.show_view(View::Stack);
@@ -172,7 +165,7 @@ impl App {
         }
         self.message = Some(
             if self.by_layer {
-                "Each stack layer by the files' layers (a planned one keeps its plan)"
+                "Each stack layer by the files' layers"
             } else {
                 "Each stack layer whole"
             }
@@ -349,8 +342,11 @@ paths = ["client/**"]
         app.stack
             .iter()
             .map(|p| {
-                let place = p.place.unwrap();
-                (place.layer, place.group.map(|(i, _)| i), p.title.as_str())
+                (
+                    p.place.layer,
+                    p.place.group.map(|(i, _)| i),
+                    p.title.as_str(),
+                )
             })
             .collect()
     }

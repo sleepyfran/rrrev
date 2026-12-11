@@ -1,3 +1,5 @@
+//! The `claude` CLI as the AI behind the walkthrough and the ask panel.
+
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -7,45 +9,9 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::{Cancel, OrganizeRequest, Organizer, Plan};
+use super::{Cancel, DiffRequest};
 use crate::ask::{AskRequest, Assistant};
 use crate::walkthrough::{Narrator, Walkthrough};
-
-const SYSTEM_PROMPT: &str = "\
-You plan code reviews. You get a diff split into hunks, each introduced by a \
-line `=== <id> <path> <hunk header>`. Group the hunks into a short, ordered \
-list of review steps so a reviewer can read the change like a story. Always \
-go from the entrypoint inward, the way a request or a user action travels: \
-start at the layer the outside world touches, then follow the call chain \
-into the layers it depends on, ending at the innermost one. Never start at \
-the bottom and work up. Find the entrypoint from what the diff touches: \
-in a frontend app, begin with the screens and components the user sees, \
-then the hooks and state they use, then the data fetching and API clients, \
-then the types and schemas underneath; in an API or backend service, begin \
-with the routes, handlers or controllers, then the services and business \
-logic they call, then the repositories and data access, then models, \
-migrations and schemas; in a CLI, begin with argument parsing and commands, \
-then the logic they run, then I/O and storage; in a library, begin with the \
-public API, then the internals behind it. Mixed changes (say a backend and \
-a frontend in one diff) follow the same rule per slice: pick the slice a \
-user or caller hits first, and walk it inward before starting the next. \
-When the diff has no clear entrypoint, order from the most outward-facing \
-code to the most foundational. Tests go after the code they cover, or \
-beside it when they cover a single group, then documentation, \
-configuration and generated files last. Hunks marked as plumbing \
-only change imports or exports: put them with the code that needs them, or \
-last when nothing does. Keep hunks that belong \
-together in one group even when they are in different files. Aim for 3 to 9 \
-groups, fewer for a small diff. Give each group a title of a few words and a \
-one-sentence rationale saying what it changes and why it comes at this point. \
-Within a group, list hunks in the order they should be read. Use every hunk \
-id exactly once, copied exactly. Also add a few notes, only where they earn \
-their place: a subtle behaviour change, a risk, an edge case, something a \
-reviewer could easily miss. Each note names its hunk id, optionally the \
-new-side line number it is about, and says in one or two sentences what to \
-check. Most hunks need no note; a small diff may need none at all.";
-
-const SCHEMA: &str = r#"{"type":"object","properties":{"groups":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"rationale":{"type":"string"},"hunks":{"type":"array","items":{"type":"string"}}},"required":["title","rationale","hunks"]}},"notes":{"type":"array","items":{"type":"object","properties":{"hunk":{"type":"string"},"line":{"type":"integer"},"text":{"type":"string"}},"required":["hunk","text"]}}},"required":["groups"]}"#;
 
 const WALKTHROUGH_SYSTEM_PROMPT: &str = "\
 You walk a reviewer through a code change, the way the author would present \
@@ -107,8 +73,8 @@ Markdown for a narrow terminal pane: lead with the answer, keep paragraphs \
 short, use lists and `inline code` where they help, and fence code blocks \
 with their language, only when the code helps. No headings, no tables.";
 
-/// Plans with the `claude` CLI in print mode, with no tools and our own system
-/// prompt, so it only reads the diff it's given.
+/// The `claude` CLI in print mode, with our own system prompts and only
+/// read-only tools.
 pub struct ClaudeCli {
     pub program: String,
     pub model: Option<String>,
@@ -125,26 +91,10 @@ impl ClaudeCli {
     }
 }
 
-impl Organizer for ClaudeCli {
-    fn organize(&self, request: &OrganizeRequest, cancel: &Cancel) -> Result<Plan> {
-        let args = [
-            "--tools",
-            "",
-            "--system-prompt",
-            SYSTEM_PROMPT,
-            "--json-schema",
-            SCHEMA,
-        ];
-        let (stdout, outcome) = self.run(&args, request.to_prompt(), cancel)?;
-        let parsed = parse_response(&stdout);
-        self.finish(outcome, &stdout, parsed)
-    }
-}
-
 impl Narrator for ClaudeCli {
     /// Read-only tools, like the ask panel, so the explanations can draw on
     /// the code around the diff.
-    fn walk_through(&self, request: &OrganizeRequest, cancel: &Cancel) -> Result<Walkthrough> {
+    fn walk_through(&self, request: &DiffRequest, cancel: &Cancel) -> Result<Walkthrough> {
         let args = [
             "--tools",
             "Read,Grep,Glob",
@@ -153,7 +103,7 @@ impl Narrator for ClaudeCli {
             "--json-schema",
             WALKTHROUGH_SCHEMA,
         ];
-        let (stdout, outcome) = self.run(&args, request.to_numbered_prompt(), cancel)?;
+        let (stdout, outcome) = self.run(&args, request.to_prompt(), cancel)?;
         let parsed = parse_structured(&stdout, "a walkthrough");
         self.finish(outcome, &stdout, parsed)
     }
@@ -253,7 +203,7 @@ impl ClaudeCli {
     }
 }
 
-/// How often a running organizer checks whether it was cancelled.
+/// How often a running AI checks whether it was cancelled.
 const POLL: Duration = Duration::from_millis(50);
 
 fn read_in_background(
@@ -284,11 +234,6 @@ fn parse_text(stdout: &str) -> Result<String> {
         (false, Some(text)) if !text.trim().is_empty() => Ok(text.trim().to_string()),
         (false, _) => bail!("claude gave no answer"),
     }
-}
-
-/// Reads a plan out of the `--output-format json` envelope.
-fn parse_response(stdout: &str) -> Result<Plan> {
-    parse_structured(stdout, "a plan")
 }
 
 /// Reads the `--json-schema` answer, `what` it should be, out of the
@@ -326,23 +271,27 @@ mod tests {
     use super::*;
     use crate::diff::Diff;
 
-    const PLAN_JSON: &str =
-        r#"{"groups":[{"title":"Core","rationale":"Types first.","hunks":["abc"]}]}"#;
+    const WALKTHROUGH_JSON: &str = r#"{"summary":"Adds X.","plumbing":[],"slides":[{"title":"Core","body":"Types first.","code":[{"hunk":"abc"}]}]}"#;
+
+    fn walkthrough(stdout: &str) -> Result<Walkthrough> {
+        parse_structured(stdout, "a walkthrough")
+    }
 
     #[test]
     fn reads_structured_output() {
         let stdout = format!(
-            r#"{{"type":"result","is_error":false,"result":"…","structured_output":{PLAN_JSON}}}"#
+            r#"{{"type":"result","is_error":false,"result":"…","structured_output":{WALKTHROUGH_JSON}}}"#
         );
-        let plan = parse_response(&stdout).unwrap();
-        assert_eq!(plan.groups[0].title, "Core");
-        assert_eq!(plan.groups[0].hunks[0].as_str(), "abc");
+        let walkthrough = walkthrough(&stdout).unwrap();
+        assert_eq!(walkthrough.slides[0].title, "Core");
+        assert_eq!(walkthrough.slides[0].code[0].hunk.as_str(), "abc");
     }
 
     #[test]
     fn falls_back_to_the_result_text() {
-        let stdout = serde_json::json!({ "is_error": false, "result": PLAN_JSON }).to_string();
-        assert_eq!(parse_response(&stdout).unwrap().groups.len(), 1);
+        let stdout =
+            serde_json::json!({ "is_error": false, "result": WALKTHROUGH_JSON }).to_string();
+        assert_eq!(walkthrough(&stdout).unwrap().slides.len(), 1);
     }
 
     #[test]
@@ -359,23 +308,9 @@ mod tests {
     }
 
     #[test]
-    fn reads_plans_with_notes() {
-        let stdout = r#"{"is_error":false,"structured_output":{"groups":[],"notes":[{"hunk":"abc","line":12,"text":"Check the bound."}]}}"#;
-        let plan = parse_response(stdout).unwrap();
-        assert_eq!(plan.notes[0].line, Some(12));
-        // Plans saved before notes existed still load.
-        assert!(
-            parse_response(&format!(r#"{{"structured_output":{PLAN_JSON}}}"#))
-                .unwrap()
-                .notes
-                .is_empty()
-        );
-    }
-
-    #[test]
     fn reads_walkthroughs() {
         let stdout = r#"{"is_error":false,"structured_output":{"summary":"Adds X.","plumbing":["p"],"slides":[{"title":"Types","body":"The `X` type.","code":[{"hunk":"abc","from":3,"to":9},{"hunk":"def"}]}]}}"#;
-        let walkthrough: Walkthrough = parse_structured(stdout, "a walkthrough").unwrap();
+        let walkthrough = walkthrough(stdout).unwrap();
         assert_eq!(walkthrough.slides[0].code[0].from, Some(3));
         assert_eq!(walkthrough.slides[0].code[1].to, None);
         assert_eq!(walkthrough.plumbing[0].as_str(), "p");
@@ -390,10 +325,10 @@ mod tests {
     fn reports_errors() {
         let stdout = r#"{"is_error":true,"result":"Credit balance is too low"}"#;
         assert_eq!(
-            parse_response(stdout).unwrap_err().to_string(),
+            walkthrough(stdout).unwrap_err().to_string(),
             "Credit balance is too low"
         );
-        assert!(parse_response("not json").is_err());
+        assert!(walkthrough("not json").is_err());
     }
 
     /// Runs a stand-in for `claude` that checks its arguments and stdin.
@@ -403,7 +338,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-claude");
-        let envelope = format!(r#"{{"is_error":false,"structured_output":{PLAN_JSON}}}"#);
+        let envelope = format!(r#"{{"is_error":false,"structured_output":{WALKTHROUGH_JSON}}}"#);
         std::fs::write(
             &script,
             format!(
@@ -420,9 +355,12 @@ mod tests {
             program: script.display().to_string(),
             model: Some("sonnet".into()),
         };
-        let request = OrganizeRequest::from_diff("test", &Diff::default());
+        let request = DiffRequest::from_diff("test", &Diff::default());
         assert_eq!(
-            cli.organize(&request, &Cancel::default()).unwrap().groups[0].title,
+            cli.walk_through(&request, &Cancel::default())
+                .unwrap()
+                .slides[0]
+                .title,
             "Core"
         );
 
@@ -430,7 +368,9 @@ mod tests {
             program: dir.path().join("nope").display().to_string(),
             model: None,
         };
-        let error = missing.organize(&request, &Cancel::default()).unwrap_err();
+        let error = missing
+            .walk_through(&request, &Cancel::default())
+            .unwrap_err();
         assert!(error.to_string().starts_with("cannot run"));
     }
 
@@ -455,8 +395,8 @@ mod tests {
             canceller.cancel();
         });
         let started = Instant::now();
-        let request = OrganizeRequest::from_diff("test", &Diff::default());
-        let error = cli.organize(&request, &cancel).unwrap_err();
+        let request = DiffRequest::from_diff("test", &Diff::default());
+        let error = cli.walk_through(&request, &cancel).unwrap_err();
         assert_eq!(error.to_string(), "cancelled");
         assert!(started.elapsed() < Duration::from_secs(5));
     }

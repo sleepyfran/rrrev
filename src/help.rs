@@ -28,9 +28,9 @@ pub const SECTIONS: &[Section] = &[
             ("C-d / C-u", "half a page down / up"),
             ("gg / G", "top / bottom of the page"),
             ("]c / [c   } / {", "next / previous hunk"),
-            ("]f / [f", "next / previous file, plan group or stack page"),
+            ("]f / [f", "next / previous file or stack page"),
             ("]u / [u", "next / previous unreviewed hunk"),
-            ("]m / [m", "next / previous comment or AI note"),
+            ("]m / [m", "next / previous comment"),
             ("zt / zz / zb", "scroll the cursor to top / middle / bottom"),
             (":<n>", "go to line n of the file"),
         ],
@@ -120,7 +120,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             (
                 "R",
-                "toggle the whole page: the file, or the plan group; in a stack, the file",
+                "toggle the whole file under the cursor; on a stack page's header, the whole page",
             ),
         ],
     },
@@ -138,10 +138,6 @@ pub const SECTIONS: &[Section] = &[
             (
                 "in the box",
                 "Enter save · Alt-Enter newline · C-o $EDITOR · Esc cancel",
-            ),
-            (
-                "c / dd on a ◆ note",
-                "turn the AI's note into a comment / dismiss it",
             ),
         ],
     },
@@ -266,10 +262,10 @@ pub const SECTIONS: &[Section] = &[
                 "s",
                 "show / hide the sidebar (the pop-up on a narrow screen)",
             ),
-            ("gp / gf", "the plan / the files"),
+            ("gf", "the files"),
             (
                 "L",
-                "the files list grouped by the layers in .rrrev/arch.toml, top layer first, or as they come again; ]f / [f and ]u / [u follow it. In a stack, each stack layer split into those layers, or whole again; a planned one keeps its plan. Only with that file",
+                "the files list grouped by the layers in .rrrev/arch.toml, top layer first, or as they come again; ]f / [f and ]u / [u follow it. In a stack, each stack layer split into those layers, or whole again. Only with that file",
             ),
             (
                 "T   :theme",
@@ -280,33 +276,16 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Stacks (rrrev stack)",
         entries: &[
-            (
-                "gs",
-                "the stack: each layer against the one below, in its plan's groups once organized",
-            ),
+            ("gs", "the stack: each layer against the one below"),
             (
                 "]s / [s",
                 "next / previous layer, in the stack or the files (counts work: 2]s)",
             ),
-            (
-                ":organize",
-                "in a stack, plans only the layer under the cursor; the others keep theirs",
-            ),
-            (
-                ":organize clear",
-                "drop that layer's plan, back to its hunks",
-            ),
-            (":organize clear all", "drop every layer's plan"),
         ],
     },
     Section {
         title: "Commands",
         entries: &[
-            (
-                ":organize",
-                "plan the review with AI, in the background, with notes on what to check",
-            ),
-            (":organize cancel", "stop a running plan"),
             (
                 ":walkthrough [new]",
                 "the walkthrough of the change (in a stack, of the layer): the saved one, or a new one",
@@ -314,10 +293,6 @@ pub const SECTIONS: &[Section] = &[
             (
                 ":walkthrough cancel / clear",
                 "stop writing it / forget the saved one",
-            ),
-            (
-                ":organize clear [all]",
-                "drop the plan (in a stack, the layer's; all: every layer's)",
             ),
             (":comments", "the list of every comment"),
             (":export [md|json] [path]", "write the comments to a file"),

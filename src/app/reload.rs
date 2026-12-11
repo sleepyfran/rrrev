@@ -119,8 +119,6 @@ impl App {
         fresh.search = self.search.take();
         fresh.highlight_search = self.highlight_search;
         fresh.next_job = self.next_job;
-        fresh.organizing = self.organizing;
-        fresh.organizing_layer = self.organizing_layer;
         fresh.walking = self.walking;
         fresh.walking_files = self.walking_files.clone();
         fresh.walkthrough_slide = self.walkthrough_slide;
@@ -160,7 +158,6 @@ impl App {
 
         let view_works = match self.view {
             View::Files => true,
-            View::Plan => !fresh.is_stack() && !fresh.plan.is_empty(),
             View::Stack => !fresh.stack.is_empty(),
         };
         if view_works && fresh.view != self.view {
@@ -284,7 +281,7 @@ impl App {
                 Some((layer, first)) => {
                     let count = self.pages()[first..]
                         .iter()
-                        .take_while(|p| p.place.is_some_and(|p| p.layer == layer))
+                        .take_while(|p| p.place.layer == layer)
                         .count();
                     (first, first + count - 1)
                 }

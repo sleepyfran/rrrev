@@ -246,10 +246,6 @@ impl App {
                     Some(c) => (c.text.clone(), "the comment".into()),
                     None => return,
                 },
-                Some(Row::Note { note, .. }) => match self.notes.get(note) {
-                    Some(n) => (n.text.clone(), "the note".into()),
-                    None => return,
-                },
                 Some(Row::File { file }) => {
                     (self.diff.files[file].path().to_string(), "the path".into())
                 }
