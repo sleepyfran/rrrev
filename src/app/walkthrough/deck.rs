@@ -291,7 +291,14 @@ pub(in crate::app) fn deck(saved: &SavedWalkthrough, app: &App, files: Range<usi
         }
         overview += &format!("{}. {}\n", i + 2, step.title.trim());
     }
-    if outside > 0 {
+    if !walkthrough.journeys.is_empty() {
+        overview += "\n**Follow next**, from the tour menu:\n\n";
+        for journey in &walkthrough.journeys {
+            overview += &format!("- {}\n", journey.title.trim());
+        }
+    }
+    // A tour has no change, so nothing about the rest of it.
+    if outside > 0 && !app.is_tour() {
         overview += &format!(
             "\nOnly what's about it: {} of the change aren't part of it.\n",
             hunks(outside)

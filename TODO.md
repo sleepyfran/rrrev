@@ -9,6 +9,13 @@
 - [x] `:walkthrough` opens a picker: a saved walkthrough, or a new one of everything, of the stack layer under the cursor (`:walkthrough all` / `layer`), or of a part you describe (`:walkthrough about <what>`). One is kept per scope and dropped once its hunks change.
 - [x] Walkthrough steps show what the AI asks for, one piece under the other: hunks, lines of any file at either end (changed or not), and illustrative snippets, each with a caption and lines to highlight. Steps follow the layers of `.rrrev/arch.toml` when there is one, with a rail showing where each step sits.
 - [ ] A walkthrough of a part you describe always looks at the whole change; in a stack it can't be limited to one layer.
+- [x] `rrrev tour [what]`: a tour of the project as it is, with no change behind it, written by Claude. The tour menu is home: the big picture (the map of its parts, where it starts, the core ideas, where things go, house rules), journeys the tours suggest next (`Follow: …`), `Follow something else…` (`:tour about <what>`), and the map (`:arch`) when there's a `.rrrev/arch.toml`. It needs the `claude` CLI and says so when it's missing.
+- [x] Tours keep how far you got (`read 4 of 9`) and say when their code has changed since they were written. `Enter` on a slide opens its file in Neovim at the lines it points at.
+- [x] `:tour share` writes the tour open into `.rrrev/tours/<name>.json` to commit; `rrrev tour` lists the team's tours, and picking one makes it yours so your place is kept.
+- [ ] A tour inside a review: `:tour <layer>` or "explain this part of the project" before reviewing a change in code you don't know.
+- [ ] Comments made during a tour, exported with `Y` as questions for the team or an agent; today the deck has no comments or `a`.
+- [ ] Tours read files only as they are on disk; a tour of another branch or commit isn't possible yet.
+- [ ] A shared tour that was picked stays your copy: later changes the team commits to it don't come through until you `:tour clear`.
 - [ ] Walkthrough file pieces are highlighted on their own, out of the file's context, so a piece that starts inside a comment or string can colour wrongly.
 
 ## From the native-review-tool demos

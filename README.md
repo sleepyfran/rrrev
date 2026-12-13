@@ -14,6 +14,7 @@ With the current state of development we spend almost all of our time reviewing 
 - Review remote PRs with `rrrev pr` (pass a number or nothing to get a picker), review as usual and then press `p` on the verdict page to post comments and approve/reject/comment as a review. Works as long as you have `gh` installed.
 - Get context beyond the hunk via the built-in LSP (if you need to navigate to the definition, get references, etc.) or simply expand the whole function with `ze`. `[e` and `]e` to read 20 more lines or press `Return` to get the full file. You can also use `gh` on any symbol to get its documentation and types.
 - I heard you like AI, so I put AI on your AI code: use `:walkthrough` to get a slide presentation from your agent, running you through the changes as if it was a PowerPoint.
+- Onboarding onto a project or trying to understand WTF your agent did while you were not paying attention? Use `rrrev tour` to get up to speed on the main flows and how they work internally.
 - No wall of changed imports: hunks that only touch imports, exports and the like (found with the language's tree-sitter grammar) start folded and are marked as plumbing and count automatically as done.
 - Track your progress with a built-in way of marking files and hunks as reviewed with `r`, or get a end verdict and summary of how far you've made it with `S`.
 - Comment on a line or two or three and manage them from `:comments`. Once you're done with your review tell your clanker to go over it using `Y` to copy a ready prompt or `--export` to md or json.

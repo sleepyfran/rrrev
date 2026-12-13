@@ -21,6 +21,7 @@ mod review;
 mod rex;
 mod text;
 mod theme;
+mod tour;
 mod ui;
 mod walkthrough;
 mod watch;
@@ -141,6 +142,15 @@ enum Mode {
         #[command(subcommand)]
         command: LangCommand,
     },
+    /// Get a tour of the project as it is, with Claude: the big picture
+    /// first (its parts, the ideas the code passes around, where things
+    /// go), then journeys through the code, one at a time. Needs the
+    /// `claude` CLI.
+    Tour {
+        /// Something to follow through the code right away, in your words,
+        /// like `what happens when a key is pressed`.
+        about: Vec<String>,
+    },
     /// The architecture view's config, `.rrrev/arch.toml`: check it, or
     /// print the skill that has an agent write it.
     Arch {
@@ -227,7 +237,19 @@ fn main() -> Result<()> {
     // A broken languages.toml should say so before the screen is taken over.
     languages::Registry::install(languages::Registry::load()?);
     let mut pull_request = None;
+    let mut tour_about = None;
     let source = match cli.command {
+        Some(Mode::Tour { about }) => {
+            let program = ClaudeCli::from_env().program;
+            if !tour::ai_available(&program) {
+                return Err(anyhow!(
+                    "a tour is written by Claude, and `{program}` can't be run here. \
+                     Install Claude Code, or point RRREV_CLAUDE at it"
+                ));
+            }
+            tour_about = Some(about.join(" "));
+            GitSource::discover(".", DiffSpec::Tour)?
+        }
         Some(Mode::Last { count }) => GitSource::discover(".", DiffSpec::Last(count))?,
         Some(Mode::Commit { commit }) => GitSource::discover(".", DiffSpec::Commit(commit))?,
         Some(Mode::Between { from, to }) => GitSource::discover(".", DiffSpec::Range { from, to })?,
@@ -272,7 +294,16 @@ fn main() -> Result<()> {
     };
     // Load before entering the alternate screen so errors print normally.
     let state_file = source.state_file();
-    let review = ReviewState::load(&state_file)?;
+    let mut review = ReviewState::load(&state_file)?;
+    // A tour's code is read again as it is now; how much moved shows in
+    // its menu.
+    let tour_start = tour_about.as_ref().map(|_| {
+        let mut read = |path: &str, _| source.read_file(None, path, false);
+        app::Tour {
+            drift: tour::refresh(&mut review, &mut read),
+            shared: tour::load_shared(source.workdir(), &mut read),
+        }
+    });
     // For `I`, the change sets since each jj layer's original version.
     source.set_jj_review(JjReview {
         originals: review.originals(),
@@ -302,6 +333,9 @@ fn main() -> Result<()> {
             app.set_arch_config(arch::Project::load(source.workdir()).ok().flatten());
             // The jj layers seen for the first time are as they started.
             app.record_originals();
+            if let Some(start) = tour_start {
+                app.start_tour(start, tour_about);
+            }
             app.grammars.status = Some(languages::manage::status);
             app.set_appearance(appearance);
             app.set_theme(theme);
@@ -469,6 +503,7 @@ fn run(
     let mut note: Option<String> = None;
     while !app.should_quit {
         app.offer_grammar();
+        app.tour_home();
         terminal
             .draw(|frame| ui::render(frame, app, &mut highlighter, &mut anim, &keys.pending()))?;
 
@@ -722,7 +757,14 @@ fn run(
                 // The files its steps show are read where the review's
                 // ends are, on the same thread, once it's written.
                 let loader = source.reopen();
+                let mut request = request;
+                let workdir = source.workdir().to_path_buf();
                 let thread = thread::spawn(move || {
+                    // A tour starts from what git says about the project.
+                    if request.tour {
+                        let project = arch::Project::load(&workdir).ok().flatten();
+                        request.hints += &tour::hints(&workdir, project.as_ref());
+                    }
                     let result = narrator
                         .walk_through(&request, &token)
                         .map(|mut walkthrough| {
@@ -740,6 +782,25 @@ fn run(
                     job,
                     cancel,
                     thread,
+                });
+            }
+            Some(Effect::OpenFile { path, line }) => {
+                let file = source.workdir().join(&path);
+                if let Err(e) = open_in_neovim(terminal, source.workdir(), &file, line, 1) {
+                    app.message = Some(format!("error: {e:#}"));
+                }
+            }
+            Some(Effect::ShareTour { path, json }) => {
+                let file = source.workdir().join(&path);
+                let written = file
+                    .parent()
+                    .map_or(Ok(()), fs::create_dir_all)
+                    .and_then(|_| fs::write(&file, json + "\n"));
+                app.message = Some(match written {
+                    Ok(()) => {
+                        format!("Saved to {path}: commit it and the team gets it in rrrev tour")
+                    }
+                    Err(e) => format!("error: could not write {path}: {e}"),
                 });
             }
             Some(Effect::CancelWalkThrough { job }) => {

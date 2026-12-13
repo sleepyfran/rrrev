@@ -21,8 +21,19 @@ pub(in crate::ui) fn render_walkthrough_menu(frame: &mut Frame, area: Rect, app:
     let width = 72.min(area.width.saturating_sub(2));
     let inner_width = width.saturating_sub(2) as usize;
     let mut lines: Vec<Line> = Vec::new();
-    if app.is_walking_through() {
-        lines.push(Line::from(" Writing one now… (:walkthrough cancel stops it)").dim());
+    if let Some(job) = app.walking {
+        lines.push(
+            Line::from(if app.is_tour() {
+                format!(
+                    " {} Writing a tour… {}s (:tour cancel stops it)",
+                    super::super::spinner(job.started),
+                    job.started.elapsed().as_secs()
+                )
+            } else {
+                " Writing one now… (:walkthrough cancel stops it)".to_string()
+            })
+            .dim(),
+        );
     }
     for (i, entry) in menu.entries.iter().enumerate() {
         let selected = i == menu.selected;
@@ -53,8 +64,22 @@ pub(in crate::ui) fn render_walkthrough_menu(frame: &mut Frame, area: Rect, app:
     let block = Block::bordered()
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(p.magenta).bold())
-        .title(Span::styled(" Walkthrough ", Style::new().bold()))
-        .title_bottom(Line::from(" j/k move · Enter pick · Esc close ").dim());
+        .title(Span::styled(
+            if app.is_tour() {
+                format!(" {} ", app.title)
+            } else {
+                " Walkthrough ".to_string()
+            },
+            Style::new().bold(),
+        ))
+        .title_bottom(
+            Line::from(if app.is_tour() {
+                " j/k move · Enter pick · : command · q quit "
+            } else {
+                " j/k move · Enter pick · Esc close "
+            })
+            .dim(),
+        );
     let inner = block.inner(rect);
     let first = usize::from(app.is_walking_through());
     let scroll = (menu.selected + first + 1).saturating_sub(inner.height as usize);

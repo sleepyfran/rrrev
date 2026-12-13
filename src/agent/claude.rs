@@ -13,6 +13,7 @@ use super::Cancel;
 use crate::ask::{AskRequest, Assistant};
 use crate::walkthrough::{Narrator, Walkthrough, WalkthroughRequest};
 
+mod tour;
 mod walkthrough;
 
 const ASK_SYSTEM_PROMPT: &str = "\
@@ -46,17 +47,31 @@ impl Narrator for ClaudeCli {
     /// Read-only tools, like the ask panel, so the explanations can draw on
     /// the code around the diff.
     fn walk_through(&self, request: &WalkthroughRequest, cancel: &Cancel) -> Result<Walkthrough> {
-        let system = walkthrough::system_prompt(request);
+        let (system, schema, prompt, what) = if request.tour {
+            (
+                tour::system_prompt(request),
+                tour::SCHEMA,
+                tour::prompt(request),
+                "a tour",
+            )
+        } else {
+            (
+                walkthrough::system_prompt(request),
+                walkthrough::SCHEMA,
+                walkthrough::prompt(request),
+                "a walkthrough",
+            )
+        };
         let args = [
             "--tools",
             "Read,Grep,Glob",
             "--system-prompt",
             &system,
             "--json-schema",
-            walkthrough::SCHEMA,
+            schema,
         ];
-        let (stdout, outcome) = self.run(&args, walkthrough::prompt(request), cancel)?;
-        let parsed = parse_structured(&stdout, "a walkthrough");
+        let (stdout, outcome) = self.run(&args, prompt, cancel)?;
+        let parsed = parse_structured(&stdout, what);
         self.finish(outcome, &stdout, parsed)
     }
 }
@@ -230,6 +245,8 @@ mod tests {
             diff: crate::agent::DiffRequest::from_diff("test", &Diff::default()),
             focus: None,
             layers: Vec::new(),
+            tour: false,
+            hints: String::new(),
         }
     }
 

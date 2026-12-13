@@ -228,7 +228,7 @@ fn excerpt_header(
     let mut details = format!("  lines {from}–{to}");
     if side == FileSide::Old {
         details += " · before the change";
-    } else if file.is_none() {
+    } else if file.is_none() && !app.is_tour() {
         details += " · unchanged";
     }
     spans.push(Span::raw(details).dim());

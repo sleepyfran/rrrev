@@ -47,6 +47,9 @@ pub enum DiffSpec {
         base: String,
         head: String,
     },
+    /// No change at all: the code as it is on disk, for a tour of the
+    /// project. Both ends are the working tree, so the diff is empty.
+    Tour,
 }
 
 impl DiffSpec {
@@ -462,6 +465,7 @@ impl GitSource {
             DiffSpec::Stack(_) | DiffSpec::Jj { .. } => {
                 unreachable!("stacks are loaded layer by layer")
             }
+            DiffSpec::Tour => unreachable!("a tour has no diff"),
         };
         diff.find_similar(None)?;
         Ok(diff)
@@ -488,6 +492,7 @@ impl GitSource {
             DiffSpec::Stack(stack) => format!("stack-{}-{}", stack.trunk, stack.top()),
             DiffSpec::Jj { root, .. } => format!("jj-{root}"),
             DiffSpec::PullRequest { number, .. } => format!("pr-{number}"),
+            DiffSpec::Tour => "tour".to_string(),
         };
         key.chars()
             .map(|c| {
@@ -505,6 +510,12 @@ impl DiffSource for GitSource {
     fn describe(&self) -> String {
         match &self.spec {
             DiffSpec::WorkTree => "uncommitted changes".to_string(),
+            DiffSpec::Tour => format!(
+                "a tour of {}",
+                self.workdir()
+                    .file_name()
+                    .map_or("this project".into(), |n| n.to_string_lossy())
+            ),
             DiffSpec::Staged => "staged changes".to_string(),
             DiffSpec::RevToWorkTree(rev) => format!(
                 "since {}, uncommitted changes included",
@@ -574,6 +585,9 @@ impl DiffSource for GitSource {
     fn load(&self) -> Result<Diff> {
         if let DiffSpec::Jj { revset, .. } = &self.spec {
             return self.load_jj(revset);
+        }
+        if self.spec == DiffSpec::Tour {
+            return Ok(Diff::default());
         }
         let DiffSpec::Stack(stack) = &self.spec else {
             let (files, sources) = read_files(&self.repo, &self.git_diff()?)?;
@@ -649,6 +663,7 @@ impl GitSource {
         let at = |rev: &str| -> Result<Point> { Ok(tree(Some(self.tree(rev)?))) };
         Ok(match &self.spec {
             DiffSpec::WorkTree | DiffSpec::Staged => (tree(self.head_tree()), Point::Disk),
+            DiffSpec::Tour => (Point::Disk, Point::Disk),
             DiffSpec::RevToWorkTree(rev) => (at(rev)?, Point::Disk),
             DiffSpec::Range { from, to } => (at(from)?, at(to)?),
             DiffSpec::MergeBase { from, to }

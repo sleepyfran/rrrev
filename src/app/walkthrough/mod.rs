@@ -2,10 +2,12 @@
 //! layer or of a part of the change the reviewer describes; keeping it
 //! with the review until the change moves on; laying it out as slides and
 //! moving through them. The deck covers the screen, explanation on the
-//! left and the code it shows on the right.
+//! left and the code it shows on the right. A tour of the project is the
+//! same with no change behind it; see `tour.rs`.
 
 mod deck;
 mod menu;
+mod tour;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -19,6 +21,7 @@ use crate::walkthrough::{SavedWalkthrough, Scope, Walkthrough, WalkthroughReques
 pub use deck::{Deck, Shown, SlideKind};
 use deck::{deck, hunks};
 pub use menu::WalkthroughMenu;
+pub use tour::{SHARED_DIR, SharedTour, Tour};
 
 /// The walkthrough being written: what it covers and the hunks that were
 /// in scope when it was asked for.
@@ -90,6 +93,7 @@ impl App {
                 focus: Some(what.join(" ")),
             }),
             ["cancel"] => self.cancel_walkthrough(),
+            ["share"] if self.is_tour() => self.share_tour(),
             ["clear"] => {
                 let count = self.review.walkthroughs().len();
                 self.review.retain_walkthroughs(|_| false);
@@ -99,12 +103,28 @@ impl App {
                     n => format!("{n} walkthroughs cleared"),
                 });
             }
+            _ if self.is_tour() => {
+                self.message =
+                    Some("error: usage: :tour [about <what>|share|cancel|clear]".to_string())
+            }
             _ => {
                 self.message = Some(
                     "error: usage: :walkthrough [all|layer|about <what>|cancel|clear]".to_string(),
                 )
             }
         }
+    }
+
+    /// `:tour …`: the walkthrough commands, in a tour.
+    pub(super) fn tour_command(&mut self, args: &[&str]) {
+        if !self.is_tour() {
+            self.message = Some(
+                "Tours are of the whole project, not a change: run rrrev tour to start one"
+                    .to_string(),
+            );
+            return;
+        }
+        self.walkthrough_command(args);
     }
 
     /// `gw`: the walkthrough last open, on the slide it was left at, or the
@@ -143,17 +163,21 @@ impl App {
     /// Asks for a walkthrough of `scope` in the background.
     fn start_walkthrough(&mut self, scope: Scope) {
         if self.is_walking_through() {
-            self.message =
-                Some("Already writing a walkthrough… (:walkthrough cancel to stop)".to_string());
+            self.message = Some(if self.is_tour() {
+                "Already writing a tour… (:tour cancel to stop)".to_string()
+            } else {
+                "Already writing a walkthrough… (:walkthrough cancel to stop)".to_string()
+            });
             return;
         }
         let Some(files) = self.scope_files(&scope) else {
             self.message = Some("That layer is no longer in the stack".to_string());
             return;
         };
-        if self.diff.files[files.clone()]
-            .iter()
-            .all(|f| f.hunks.is_empty())
+        if !self.is_tour()
+            && self.diff.files[files.clone()]
+                .iter()
+                .all(|f| f.hunks.is_empty())
         {
             self.message = Some("Nothing to walk through".to_string());
             return;
@@ -169,6 +193,31 @@ impl App {
             diff = diff.with_layers(|path| layer_title_of(project, path));
             layers = layer_titles(project);
         }
+        // A journey an earlier tour suggested says where it starts.
+        let hints = scope
+            .focus
+            .as_deref()
+            .and_then(|focus| {
+                self.review
+                    .walkthroughs()
+                    .iter()
+                    .flat_map(|w| &w.walkthrough.journeys)
+                    .chain(
+                        self.tour
+                            .iter()
+                            .flat_map(|t| &t.shared)
+                            .flat_map(|s| &s.saved.walkthrough.journeys),
+                    )
+                    .find(|j| tour::journey_focus(j) == focus)
+            })
+            .map_or(String::new(), |j| {
+                format!("Where it starts: {}\n\n", j.about)
+            });
+        let hints = if self.is_tour() {
+            hints + &self.tour_offered()
+        } else {
+            hints
+        };
         self.next_job += 1;
         let job = Job {
             id: self.next_job,
@@ -180,14 +229,25 @@ impl App {
                 diff,
                 focus: scope.focus.clone(),
                 layers,
+                tour: self.is_tour(),
+                hints,
             },
             span: layer.and_then(|l| self.diff.sections[l].span.clone()),
         });
         self.walking = Some(job);
-        self.message = Some(format!(
-            "Writing a walkthrough of {}… it reads the code, so it takes a while",
-            scope.label()
-        ));
+        self.message = Some(match (&scope.focus, self.is_tour()) {
+            (Some(focus), true) => format!(
+                "Following “{}” through the code… it reads the code, so it takes a few minutes",
+                focus.trim()
+            ),
+            (None, true) => {
+                "Writing the big picture… it reads the code, so it takes a few minutes".to_string()
+            }
+            _ => format!(
+                "Writing a walkthrough of {}… it reads the code, so it takes a while",
+                scope.label()
+            ),
+        });
         self.writing = Some(Writing {
             hunks: self.hunk_ids(files).into_iter().cloned().collect(),
             scope,
@@ -219,7 +279,12 @@ impl App {
         let walkthrough = match result {
             Ok(walkthrough) => walkthrough,
             Err(e) => {
-                self.message = Some(format!("error: walkthrough failed: {e:#}"));
+                let what = if self.is_tour() {
+                    "tour"
+                } else {
+                    "walkthrough"
+                };
+                self.message = Some(format!("error: {what} failed: {e:#}"));
                 return;
             }
         };
@@ -242,6 +307,7 @@ impl App {
             hunks: ids,
             walkthrough,
             slide: 0,
+            seen: 0,
         };
         let Some(files) = self.scope_files(&scope) else {
             return;
@@ -258,9 +324,11 @@ impl App {
             0 => String::new(),
             n => format!(", {} of plumbing left out", hunks(n)),
         };
+        // In a tour the menu is where you wait for it, so it opens over it.
+        let waiting = self.is_tour() && self.walkthrough_menu.is_some();
         if self.is_typing()
             || self.walkthrough.is_some()
-            || self.walkthrough_menu.is_some()
+            || (self.walkthrough_menu.is_some() && !waiting)
             || self.arch.open
         {
             self.message = Some(format!(
@@ -268,6 +336,7 @@ impl App {
             ));
             return;
         }
+        self.walkthrough_menu = None;
         self.walkthrough = Some(deck);
         self.last_walkthrough = Some(scope);
         self.message = Some(format!(
@@ -312,6 +381,11 @@ impl App {
             WalkthroughAction::Open => self.leave_walkthrough_for_code(),
             WalkthroughAction::Close => self.close_walkthrough(),
         }
+        // Kept as it goes, for how far you got.
+        if let Some(deck) = &self.walkthrough {
+            let (scope, slide) = (deck.scope.clone(), deck.slide);
+            self.review.set_walkthrough_slide(&scope, slide);
+        }
     }
 
     fn close_walkthrough(&mut self) {
@@ -346,6 +420,9 @@ impl App {
             return;
         };
         let slide = deck.current();
+        if self.is_tour() {
+            return self.open_tour_file();
+        }
         let target = deck
             .code_top
             .or_else(|| slide.code.iter().find_map(Shown::hunk))
@@ -366,6 +443,29 @@ impl App {
         if let Some(&(page, row)) = stops.first() {
             self.open_page(page, row);
             self.scroll = row;
+        }
+    }
+}
+
+impl App {
+    /// `Enter` in a tour: opens the file of the slide's first code piece in
+    /// the editor, at its first highlighted line.
+    fn open_tour_file(&mut self) {
+        let Some(deck) = &self.walkthrough else {
+            return;
+        };
+        let file = deck.current().code.iter().find_map(|shown| match shown {
+            Shown::File {
+                path,
+                from,
+                highlight,
+                ..
+            } => Some((path.clone(), highlight.first().map_or(*from, |h| h.from))),
+            _ => None,
+        });
+        match file {
+            Some((path, line)) => self.effect = Some(Effect::OpenFile { path, line }),
+            None => self.message = Some("No file on this slide to open".to_string()),
         }
     }
 }

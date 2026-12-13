@@ -187,6 +187,23 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        title: "Tour",
+        entries: &[
+            (
+                "rrrev tour [what]",
+                "a tour of the project as it is, written by Claude: the big picture first (its parts, the ideas the code passes around, where things go, its house rules), then journeys that follow one thing through the code. With `what`, it follows that right away",
+            ),
+            (
+                "the tour menu",
+                "home in a tour: your tours (with how far you got and whether their code moved since), the team's from `.rrrev/tours`, the journeys the tours suggest, one of your own, and the map (`:arch`). q quits",
+            ),
+            (
+                "Enter (on a slide)",
+                "open the slide's file in Neovim at the lines it points at",
+            ),
+        ],
+    },
+    Section {
         title: "Architecture",
         entries: &[
             (
@@ -304,6 +321,18 @@ pub const SECTIONS: &[Section] = &[
             (
                 ":walkthrough cancel / clear",
                 "stop writing one / forget them all (they go by themselves once the change moves on)",
+            ),
+            (
+                ":tour about <what>",
+                "in a tour: follow that through the code, in your words",
+            ),
+            (
+                ":tour share",
+                "in a tour: write the tour open into `.rrrev/tours`, for the team to commit",
+            ),
+            (
+                ":tour cancel / clear",
+                "in a tour: stop writing one / forget yours",
             ),
             (":comments", "the list of every comment"),
             (":export [md|json] [path]", "write the comments to a file"),

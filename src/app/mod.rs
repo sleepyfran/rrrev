@@ -41,6 +41,7 @@ pub use file_view::{FileView, Mark};
 pub use goto::{Place, Target};
 pub use grammars::{EnableLanguage, Grammars};
 pub use layers::LayerGroup;
+pub use layers::{layer_title_of, layer_titles};
 pub use lookup::{Hover, ReferencesMenu, hover_text};
 pub use marks::Progress;
 pub use mode::{AskTarget, CommentTarget, Focus, Mode, View};
@@ -50,7 +51,7 @@ pub use stack::StackPlace;
 pub use theme::ThemePicker;
 pub use verdict::LineStats;
 pub use view::Row;
-pub use walkthrough::{Deck, Shown, SlideKind, WalkthroughMenu};
+pub use walkthrough::{Deck, SHARED_DIR, SharedTour, Shown, SlideKind, Tour, WalkthroughMenu};
 
 use std::collections::HashMap;
 
@@ -124,6 +125,8 @@ pub struct App {
     last_walkthrough: Option<crate::walkthrough::Scope>,
     /// The walkthrough picker, while it's open.
     pub walkthrough_menu: Option<WalkthroughMenu>,
+    /// A tour of the project (`rrrev tour`) rather than a review.
+    pub tour: Option<Tour>,
     /// The last `/` query, kept for `n` / `N`.
     pub search: Option<String>,
     /// Whether matches of `search` are highlighted; `Esc` turns it off.
@@ -240,6 +243,7 @@ impl App {
             walkthrough: None,
             last_walkthrough: None,
             walkthrough_menu: None,
+            tour: None,
             search: None,
             highlight_search: false,
             help_scroll: None,
@@ -345,9 +349,11 @@ impl App {
             return;
         }
         if self.walkthrough.is_some() {
-            // It has its own keys; only the help and closing get through.
+            // It has its own keys; only the help, the command line and
+            // closing get through.
             match action {
                 Action::ToggleHelp => self.help_scroll = Some(0),
+                Action::EnterCommand => self.enter_command(),
                 Action::Cancel | Action::Quit => self.walkthrough_action(WalkthroughAction::Close),
                 _ => {}
             }

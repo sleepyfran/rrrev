@@ -934,11 +934,15 @@ fn highlighted(segments: Vec<Segment>, app: &App) -> Vec<Span<'static>> {
 fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>) {
     let p = app.palette;
     let files = app.diff.files.len();
-    let left = format!(
-        " rrrev ─ {} ─ {files} file{}",
-        app.title,
-        if files == 1 { "" } else { "s" }
-    );
+    let left = if app.is_tour() {
+        format!(" rrrev ─ {}", app.title)
+    } else {
+        format!(
+            " rrrev ─ {} ─ {files} file{}",
+            app.title,
+            if files == 1 { "" } else { "s" }
+        )
+    };
     let progress = app.progress();
     let done = if progress.is_complete() { " ✓" } else { "" };
     let comments = match app.review.comments().len() {
@@ -979,10 +983,26 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
         Span::styled(" ↻ updated ", style.bold())
     });
     let badge_width = badge.as_ref().map_or(0, |b| b.content.chars().count() + 1);
-    let right = format!(
-        "{switching}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
-        progress.reviewed, progress.total
-    );
+    let right = if app.is_tour() {
+        let walking = match app.walking {
+            Some(job) => format!(
+                "{} writing a tour… {}s · ",
+                spinner(job.started),
+                job.started.elapsed().as_secs()
+            ),
+            None => String::new(),
+        };
+        let tours = app.review.walkthroughs().len();
+        format!(
+            "{walking}{tours} tour{} ",
+            if tours == 1 { "" } else { "s" }
+        )
+    } else {
+        format!(
+            "{switching}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
+            progress.reviewed, progress.total
+        )
+    };
     // In a narrow pane the status on the right matters more than the title.
     let wide = right.chars().count() + badge_width;
     let left = if left.chars().count() + wide > area.width as usize {
@@ -1008,7 +1028,7 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
 }
 
 /// A braille spinner frame for something running since `started`.
-fn spinner(started: std::time::Instant) -> char {
+pub(super) fn spinner(started: std::time::Instant) -> char {
     const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
     SPINNER[(started.elapsed().as_millis() / 100) as usize % SPINNER.len()]
 }
@@ -1450,6 +1470,10 @@ fn render_body(
 ) -> Vec<(Row, Rect)> {
     let p = app.palette;
     let mut drawn = Vec::new();
+    // A tour has nothing to review: its menu is all there is.
+    if app.is_tour() {
+        return drawn;
+    }
     if app.rows.is_empty() {
         frame.render_widget(Paragraph::new(" No changes to review.").dim(), area);
         return drawn;
@@ -2651,6 +2675,7 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
         (Mode::VerdictMessage { .. }, _) => " VERDICT ",
         _ if app.show_verdict => " VERDICT ",
         _ if app.arch.open => " ARCH ",
+        _ if app.walkthrough.is_some() && app.is_tour() => " TOUR ",
         _ if app.walkthrough.is_some() => " WALKTHROUGH ",
         _ if app.language_prompt.is_some() => " LANGUAGE ",
         _ if app.dismiss_prompt.is_some() => " COPIED ",

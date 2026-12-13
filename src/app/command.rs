@@ -43,6 +43,7 @@ impl App {
             }
             "export" => self.export_command(&args),
             "walkthrough" | "walk" => self.walkthrough_command(&args),
+            "tour" => self.tour_command(&args),
             "ask" => self.ask_command(&args),
             "comments" => self.open_comments_menu(),
             "arch" | "architecture" => self.arch_command(&args),

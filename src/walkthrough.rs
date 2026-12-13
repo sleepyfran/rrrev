@@ -3,6 +3,9 @@
 //! makes the change easiest to follow. Each step is an explanation plus the
 //! pieces the AI asks to show next to it: hunks, parts of files, or code it
 //! wrote to illustrate a point, with lines highlighted where it says.
+//!
+//! A tour (`rrrev tour`) is a walkthrough with no change behind it: the
+//! project as it is, shown through file pieces and snippets only.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -29,6 +32,12 @@ pub struct WalkthroughRequest {
     /// The project's architecture layers, outermost first, when it has a
     /// `.rrrev/arch.toml`; each hunk in `diff` names its own.
     pub layers: Vec<String>,
+    /// A tour of the project rather than of a change: `diff` is empty and
+    /// `focus`, if any, is what to follow through the code.
+    pub tour: bool,
+    /// For a tour, what the main loop found out about the project to start
+    /// from: its folders, the files changed most lately, its docs.
+    pub hints: String,
 }
 
 /// What a walkthrough covers: everything, or one stack layer, and maybe
@@ -64,6 +73,9 @@ pub struct SavedWalkthrough {
     /// The slide it was closed on, to reopen there.
     #[serde(default)]
     pub slide: usize,
+    /// The furthest slide reached, for how much of it has been read.
+    #[serde(default)]
+    pub seen: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +88,20 @@ pub struct Walkthrough {
     /// Hunks judged plumbing: left out of the steps, listed at the end.
     #[serde(default)]
     pub plumbing: Vec<HunkId>,
+    /// For a tour: what's worth following through the code next.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub journeys: Vec<Journey>,
+}
+
+/// Something a tour suggests following through the code next, like what
+/// happens when a key is pressed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Journey {
+    /// A few words, for the menu.
+    pub title: String,
+    /// What to follow and where it starts, as the next tour is asked for.
+    #[serde(default)]
+    pub about: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +192,9 @@ impl Lines {
     }
 }
 
+/// The most journeys a tour suggests, so the menu stays short.
+pub const MAX_JOURNEYS: usize = 6;
+
 /// The most lines a file piece shows, so a careless range can't fill the
 /// review state with a whole file.
 pub const MAX_FILE_LINES: u32 = 300;
@@ -211,6 +240,29 @@ impl Walkthrough {
         for piece in self.steps.iter_mut().flat_map(|s| &mut s.show) {
             piece.load(read);
         }
+    }
+
+    /// Reads every file piece again with `read`, as for a saved tour whose
+    /// code may have moved on. Returns how many pieces now show something
+    /// other than when it was written.
+    pub fn reload_files(
+        &mut self,
+        read: &mut dyn FnMut(&str, FileSide) -> Option<String>,
+    ) -> usize {
+        let mut changed = 0;
+        for piece in self.steps.iter_mut().flat_map(|s| &mut s.show) {
+            let Piece::File { text, .. } = piece else {
+                continue;
+            };
+            let before = text.clone();
+            piece.load(read);
+            if let Piece::File { text, .. } = piece
+                && *text != before
+            {
+                changed += 1;
+            }
+        }
+        changed
     }
 
     /// Makes a walkthrough from a model safe to use: pieces on hunks not in
@@ -289,10 +341,28 @@ impl Walkthrough {
             .into_iter()
             .filter(|id| known.contains(id) && !shown.contains(id) && seen.insert(id.clone()))
             .collect();
+        let mut titles = HashSet::new();
+        let journeys = self
+            .journeys
+            .into_iter()
+            .filter_map(|j| {
+                let title = j.title.trim().to_string();
+                let about = j.about.trim().to_string();
+                let about = if about.is_empty() {
+                    title.clone()
+                } else {
+                    about
+                };
+                (!title.is_empty() && titles.insert(title.clone()))
+                    .then_some(Journey { title, about })
+            })
+            .take(MAX_JOURNEYS)
+            .collect();
         Walkthrough {
             summary: self.summary.trim().to_string(),
             steps,
             plumbing,
+            journeys,
         }
     }
 }
@@ -529,6 +599,7 @@ mod tests {
                 },
             ],
             plumbing: vec![one.clone(), two.clone(), two.clone(), bogus],
+            journeys: Vec::new(),
         };
         let known: HashSet<&HunkId> = [&one, &two].into();
         let clean = walkthrough.sanitize(&known);

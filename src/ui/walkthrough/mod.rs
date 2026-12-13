@@ -39,7 +39,11 @@ pub(super) fn render_walkthrough(
     };
     let p = app.palette;
     let side_by_side = area.width >= SIDE_BY_SIDE_FROM;
-    let [text_area, code_area] = if side_by_side {
+    // A tour has no files to list, so a slide with no code is all text.
+    let text_only = app.is_tour() && deck.current().code.is_empty();
+    let [text_area, code_area] = if text_only {
+        [area, Rect::default()]
+    } else if side_by_side {
         let width = (area.width * 2 / 5).clamp(40, 80);
         Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(area)
     } else {
@@ -50,14 +54,20 @@ pub(super) fn render_walkthrough(
     // The explanation.
     let text_block = Block::new()
         .title(Span::styled(
-            " Walkthrough ",
+            if app.is_tour() {
+                " Tour "
+            } else {
+                " Walkthrough "
+            },
             Style::new().fg(p.magenta).bold(),
         ))
         .title(Span::raw(format!("· {} ", truncate_right(&app.title, 40))).dim())
         .title_bottom(
-            Line::from(
-                " h/l slides · j/k code · J/K text · r reviewed · Enter go there · q close ",
-            )
+            Line::from(if app.is_tour() {
+                " h/l slides · j/k code · J/K text · Enter open file · q menu "
+            } else {
+                " h/l slides · j/k code · J/K text · r reviewed · Enter go there · q close "
+            })
             .dim(),
         );
     let text_inner = text_block.inner(text_area);
@@ -85,6 +95,10 @@ pub(super) fn render_walkthrough(
             Paragraph::new(Line::from(" ⋯ J for more ").dim().right_aligned()),
             hint,
         );
+    }
+
+    if text_only {
+        return Vec::new();
     }
 
     // The code.
@@ -396,6 +410,7 @@ mod tests {
                 .collect(),
             walkthrough,
             slide: 0,
+            seen: 0,
         });
         review
     }
@@ -427,6 +442,7 @@ mod tests {
                     }],
                 }],
                 plumbing: vec![id(1)],
+                journeys: Vec::new(),
             },
         );
         let mut app = App::new("main..feat".into(), diff, review);
@@ -513,6 +529,7 @@ mod tests {
                     step("Wire", "Data", Vec::new()),
                 ],
                 plumbing: Vec::new(),
+                journeys: Vec::new(),
             },
         );
         let mut app = App::new("main..feat".into(), diff, review);

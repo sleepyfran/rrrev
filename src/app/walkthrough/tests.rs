@@ -54,6 +54,7 @@ fn sample(app: &App) -> Walkthrough {
             ),
         ],
         plumbing: vec![id(app, 0, 0)],
+        journeys: Vec::new(),
     }
 }
 
@@ -234,6 +235,7 @@ fn a_walkthrough_of_one_part_leaves_the_rest_alone() {
         summary: "Only types.".into(),
         steps: vec![step("Types", vec![at(&app, 1, 0)])],
         plumbing: Vec::new(),
+        journeys: Vec::new(),
     };
     app.finish_walkthrough(job, Ok(walkthrough));
     // Not unplaced: just not about it.
@@ -297,6 +299,7 @@ fn steps_show_files_snippets_and_highlights() {
             ],
         }],
         plumbing: Vec::new(),
+        journeys: Vec::new(),
     };
     app.finish_walkthrough(job, Ok(walkthrough));
     let deck = app.walkthrough.as_ref().unwrap();
@@ -340,6 +343,7 @@ fn steps_go_under_their_layers_when_the_project_has_them() {
             step("Model", vec![at(&app, 1, 0)]),
         ],
         plumbing: Vec::new(),
+        journeys: Vec::new(),
     };
     app.finish_walkthrough(job, Ok(walkthrough));
     let deck = app.walkthrough.as_ref().unwrap();
@@ -517,6 +521,7 @@ fn in_a_stack_it_walks_through_all_layers_or_the_one_under_the_cursor() {
         // a.rs is another layer's: dropped.
         steps: vec![step("Logic", vec![at(&app, 1, 1), at(&app, 0, 0)])],
         plumbing: Vec::new(),
+        journeys: Vec::new(),
     };
     app.finish_walkthrough(job, Ok(walkthrough));
     let deck = app.walkthrough.as_ref().unwrap();
@@ -529,4 +534,190 @@ fn in_a_stack_it_walks_through_all_layers_or_the_one_under_the_cursor() {
     app.walkthrough_action(WalkthroughAction::Close);
     let (_, request) = start(&mut app, "all");
     assert_eq!(request.diff.hunks.len(), 3);
+}
+
+/// A tour of a project with nothing changed.
+fn tour_app(tour: Tour, about: Option<&str>) -> App {
+    let mut app = App::new(
+        "a tour of x".into(),
+        Diff::default(),
+        ReviewState::default(),
+    );
+    app.start_tour(tour, about.map(str::to_string));
+    app
+}
+
+fn take_tour_run(app: &mut App) -> (u64, WalkthroughRequest) {
+    let Some(Effect::WalkThrough { job, request, .. }) = app.effect.take() else {
+        panic!("no tour started: {:?}", app.message)
+    };
+    (job, request)
+}
+
+fn file_piece(path: &str, from: u32, highlight: Option<u32>) -> Piece {
+    Piece::File {
+        path: path.into(),
+        side: FileSide::New,
+        from,
+        to: from + 1,
+        highlight: highlight
+            .map(|h| vec![Lines { from: h, to: h }])
+            .unwrap_or_default(),
+        caption: None,
+        text: vec!["fn main() {".into(), "}".into()],
+    }
+}
+
+fn big_picture() -> Walkthrough {
+    Walkthrough {
+        summary: "A tool.".into(),
+        steps: vec![
+            Step {
+                group: Some("Map".into()),
+                ..step("Parts", vec![file_piece("src/main.rs", 1, Some(2))])
+            },
+            step("Ideas", Vec::new()),
+        ],
+        plumbing: Vec::new(),
+        journeys: vec![
+            crate::walkthrough::Journey {
+                title: "A key press".into(),
+                about: "From keymap.rs to the screen.".into(),
+            },
+            crate::walkthrough::Journey {
+                title: "  ".into(),
+                about: "dropped".into(),
+            },
+        ],
+    }
+}
+
+#[test]
+fn a_first_tour_writes_the_big_picture_and_opens_it_over_the_menu() {
+    let mut app = tour_app(Tour::default(), None);
+    let (job, request) = take_tour_run(&mut app);
+    assert!(request.tour);
+    assert_eq!(request.focus, None);
+    assert!(request.diff.hunks.is_empty());
+    // The menu stays up while it's written.
+    assert!(app.walkthrough_menu.is_some());
+    app.finish_walkthrough(job, Ok(big_picture()));
+    assert!(app.walkthrough_menu.is_none());
+    let deck = app.walkthrough.as_ref().unwrap();
+    assert!(deck.slides[0].body.contains("**Follow next**"));
+    assert!(deck.slides[0].body.contains("- A key press\n"));
+    assert_eq!(deck.rail, ["Map"]);
+
+    // Enter opens the slide's file at its highlighted line.
+    app.walkthrough_action(WalkthroughAction::Next(1));
+    app.walkthrough_action(WalkthroughAction::Open);
+    assert_eq!(
+        app.effect.take(),
+        Some(Effect::OpenFile {
+            path: "src/main.rs".into(),
+            line: 2,
+        })
+    );
+    // Closing goes back home, with how far it got.
+    app.walkthrough_action(WalkthroughAction::Close);
+    app.tour_home();
+    assert!(app.walkthrough_menu.is_some());
+    assert_eq!(
+        app.menu_label(&MenuEntry::Open(Scope::default())),
+        ("The big picture".to_string(), "read 2 of 3".to_string())
+    );
+}
+
+#[test]
+fn the_menu_offers_the_journeys_and_following_one_says_where_it_starts() {
+    let mut app = tour_app(Tour::default(), None);
+    let (job, _) = take_tour_run(&mut app);
+    app.finish_walkthrough(job, Ok(big_picture()));
+    app.walkthrough_action(WalkthroughAction::Close);
+    app.tour_home();
+    let entries = menu(&app);
+    let journey = crate::walkthrough::Journey {
+        title: "A key press".into(),
+        about: "From keymap.rs to the screen.".into(),
+    };
+    assert_eq!(
+        entries,
+        [
+            MenuEntry::Open(Scope::default()),
+            MenuEntry::Follow(journey.clone()),
+            MenuEntry::Describe,
+            MenuEntry::Write(Scope::default()),
+        ]
+    );
+    app.update(Action::Down(1));
+    app.update(Action::Select);
+    let (_, request) = take_tour_run(&mut app);
+    assert_eq!(request.focus.as_deref(), Some("A key press"));
+    assert!(request.hints.starts_with("Where it starts: From keymap.rs"));
+    assert!(request.hints.contains("not these again:\n- A key press\n"));
+    // Esc doesn't leave the menu: there's nothing under it.
+    app.update(Action::Cancel);
+    assert!(app.walkthrough_menu.is_some());
+}
+
+#[test]
+fn a_tour_can_follow_something_right_away_and_be_shared() {
+    let mut app = tour_app(Tour::default(), Some("how comments are saved"));
+    let (job, request) = take_tour_run(&mut app);
+    assert_eq!(request.focus.as_deref(), Some("how comments are saved"));
+    app.finish_walkthrough(job, Ok(big_picture()));
+    command(&mut app, "tour share");
+    let Some(Effect::ShareTour { path, json }) = app.effect.take() else {
+        panic!("not shared: {:?}", app.message)
+    };
+    assert_eq!(path, ".rrrev/tours/how-comments-are-saved.json");
+    let shared: crate::walkthrough::SavedWalkthrough = serde_json::from_str(&json).unwrap();
+    assert_eq!(shared.slide, 0);
+    assert_eq!(shared.walkthrough.journeys.len(), 1);
+}
+
+#[test]
+fn shared_tours_show_until_taken_and_say_when_their_code_moved() {
+    let saved = crate::walkthrough::SavedWalkthrough {
+        scope: Scope::default(),
+        hunks: Default::default(),
+        walkthrough: big_picture(),
+        slide: 3,
+        seen: 3,
+    };
+    let tour = Tour {
+        shared: vec![SharedTour {
+            name: "big-picture".into(),
+            saved,
+            drift: 2,
+        }],
+        drift: Vec::new(),
+    };
+    let mut app = tour_app(tour, None);
+    // A shared tour is there, so none is written on the way in.
+    assert!(app.effect.is_none());
+    assert_eq!(menu(&app)[0], MenuEntry::Shared(0));
+    assert_eq!(
+        app.menu_label(&MenuEntry::Shared(0)).1,
+        "from the team · 2 pieces changed since"
+    );
+    app.update(Action::Select);
+    assert!(app.walkthrough.is_some());
+    assert_eq!(app.walkthrough.as_ref().unwrap().slide, 0);
+    app.walkthrough_action(WalkthroughAction::Close);
+    app.tour_home();
+    assert_eq!(menu(&app)[0], MenuEntry::Open(Scope::default()));
+    assert!(!menu(&app).contains(&MenuEntry::Shared(0)));
+    assert_eq!(
+        app.menu_label(&MenuEntry::Open(Scope::default())).1,
+        "read 1 of 3 · 2 pieces changed since"
+    );
+}
+
+#[test]
+fn tour_commands_are_only_for_tours() {
+    let mut app = sample_app();
+    command(&mut app, "tour share");
+    assert!(app.message.as_deref().unwrap().contains("rrrev tour"));
+    assert!(app.effect.is_none());
 }

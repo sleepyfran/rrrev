@@ -251,6 +251,16 @@ pub enum Effect {
         request: WalkthroughRequest,
         span: Option<Span>,
     },
+    /// In a tour, `Enter` on a slide: open `path` in the editor at `line`.
+    OpenFile {
+        path: String,
+        line: u32,
+    },
+    /// `:tour share`: write `json` to `path`, from the repository root.
+    ShareTour {
+        path: String,
+        json: String,
+    },
     /// Stop that job; its result, if one still arrives, is ignored.
     CancelWalkThrough {
         job: u64,

@@ -148,6 +148,8 @@ mod tests {
             diff: DiffRequest::from_diff("main..feat", &Diff::default()),
             focus: focus.map(str::to_string),
             layers: layers.iter().map(|l| l.to_string()).collect(),
+            tour: false,
+            hints: String::new(),
         }
     }
 

@@ -167,6 +167,18 @@ impl ReviewState {
         self.dirty = true;
     }
 
+    /// Puts `saved` in place of the one with its scope, where it was.
+    pub fn replace_walkthrough(&mut self, saved: SavedWalkthrough) {
+        if let Some(slot) = self
+            .walkthroughs
+            .iter_mut()
+            .find(|w| w.scope == saved.scope)
+        {
+            *slot = saved;
+            self.dirty = true;
+        }
+    }
+
     /// Keeps only the walkthroughs `keep` says yes to.
     pub fn retain_walkthroughs(&mut self, keep: impl Fn(&SavedWalkthrough) -> bool) {
         let before = self.walkthroughs.len();
@@ -176,9 +188,10 @@ impl ReviewState {
 
     pub fn set_walkthrough_slide(&mut self, scope: &Scope, slide: usize) {
         if let Some(saved) = self.walkthroughs.iter_mut().find(|w| &w.scope == scope)
-            && saved.slide != slide
+            && (saved.slide != slide || saved.seen < slide)
         {
             saved.slide = slide;
+            saved.seen = saved.seen.max(slide);
             self.dirty = true;
         }
     }
