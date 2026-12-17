@@ -409,9 +409,10 @@ impl App {
         self.arch.job = job;
         let count = views.len();
         self.arch.state = ArchState::Ready(views);
+        self.apply_flow();
         if let Some(name) = self.arch.wanted.take() {
             self.show_arch_view(&name);
-        } else if count > 1 && again.is_none() {
+        } else if count > 1 && again.is_none() && self.arch.open {
             let others: Vec<String> = (0..count)
                 .filter(|&i| i != self.arch.view)
                 .map(|i| self.arch.view_summary(i))

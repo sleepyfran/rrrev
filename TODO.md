@@ -38,6 +38,13 @@
 - [x] `L` groups the files list under the layers of `.rrrev/arch.toml`, top layer first, without opening `:arch`; off by default and only offered when the file exists. `]f` / `[f` and `]u` / `[u` follow the grouped order.
 - [x] In a stack, `L` splits each stack layer into the layers of `.rrrev/arch.toml` its files are in, as groups under it in the stack view, and `L` again puts it back whole. From `gf` it goes back to the stack split.
 - [ ] The files list by layer reads `.rrrev/arch.toml` once at start, so edits to it need a restart.
+- [x] With `L` on, each layer's files follow the order the change runs in: an entry point (changed code only unchanged code calls) marked ▶, then what it calls, depth first. A call is a file naming a function the review adds or changes in another, so a type-only import or a use of untouched helpers doesn't count, and files that only re-export are looked through. A file the review only takes lines out of is never an entry point.
+- [x] With `L` on, each layer is a tree: a file nothing in that layer leads to (an entry point, or one called from another layer) at the top, and the files it leads to within the layer under it with `├` / `└`.
+- [ ] The trees are one level deep, so it isn't always clear which child calls which.
+- [ ] Order by layer only follows calls in the files list; in a stack, `L` keeps each layer's files in the diff's order.
+- [ ] `:arch` doesn't mark entry points yet.
+- [ ] Hand-offs the imports can't see (router state, events, DI) don't link entry points; an `entry = [...]` hint in `.rrrev/arch.toml` could cover them.
+- [ ] Ask the language server to confirm an entry point's caller; today calls are found by name.
 - [ ] GitHub mode, the rest: the PR queue, CI checks, existing review threads, merging, and picking up new pushes without restarting.
 
 ## Polish

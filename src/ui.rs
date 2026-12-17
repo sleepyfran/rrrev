@@ -17,8 +17,8 @@ use walkthrough::{render_walkthrough, render_walkthrough_menu};
 
 use crate::anim::{Animator, Popup};
 use crate::app::{
-    Answer, App, CommentTarget, FileView, Focus, LayerGroup, LineStats, Mark, Mode, Progress, Row,
-    View, context_numbers, context_text, find_matches, is_above,
+    Answer, App, Branch, CommentTarget, FileView, Focus, LayerGroup, LineStats, Mark, Mode,
+    Progress, Row, View, context_numbers, context_text, find_matches, is_above,
 };
 use crate::diff::{FileStatus, LineKind, Side, scope};
 use crate::help;
@@ -1357,7 +1357,12 @@ fn render_files_sidebar(
             Item::File(idx) => idx,
         };
         let line = file_line(app, idx, (inner.width as usize).saturating_sub(indent));
-        let mut spans = vec![Span::raw(" ".repeat(indent))];
+        // Where the change starts takes the indent's place.
+        let lead = match app.file_flow(idx) {
+            Some(flow) if flow.entry => Span::styled("▶", Style::new().fg(app.palette.cyan)),
+            _ => Span::raw(" ".repeat(indent)),
+        };
+        let mut spans = vec![lead];
         spans.extend(line.spans);
         entries.push((
             idx,
@@ -1422,8 +1427,14 @@ fn file_line(app: &App, idx: usize, width: usize) -> Line<'static> {
     let (added, removed) = file.stats();
     let stats = format!(" +{added} -{removed}");
     let fold = if app.collapsed[idx] { "▸" } else { " " };
-    // Status letter, space, review mark, fold marker, space.
-    let path_width = width.saturating_sub(5 + stats.chars().count());
+    // Under the file that leads to it, in its layer's tree.
+    let guide = match app.file_flow(idx).map(|flow| flow.branch) {
+        Some(Branch::Child { last: false }) => "├ ",
+        Some(Branch::Child { last: true }) => "└ ",
+        _ => "",
+    };
+    // Status letter, space, review mark, fold marker, space, guide.
+    let path_width = width.saturating_sub(5 + guide.chars().count() + stats.chars().count());
     let path = truncate_left(file.path(), path_width);
     let (dir, name) = match path.rfind('/') {
         Some(i) => path.split_at(i + 1),
@@ -1435,6 +1446,7 @@ fn file_line(app: &App, idx: usize, width: usize) -> Line<'static> {
         Span::raw(" "),
         progress_mark(app.file_progress(idx), &p),
         Span::raw(format!("{fold} ")),
+        Span::styled(guide, Style::new().fg(p.faint)),
         Span::raw(dir.to_string()).dim(),
         if app.diff.is_plumbing_file(idx) {
             Span::styled(name.to_string(), Style::new().fg(p.magenta))
@@ -2965,6 +2977,37 @@ mod tests {
         assert!(at(" ui ") < at("b.rs"));
         assert!(at("b.rs") < at(" core "));
         assert!(at(" core ") < at("a.rs"));
+    }
+
+    #[test]
+    fn marks_where_the_change_starts_and_who_calls_each_file() {
+        let app = crate::app::test_support::flowing_app_by_layer();
+        let text = |line: Line| {
+            line.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        assert!(text(file_line(&app, 2, 40)).contains(" src/ui/b.tsx"));
+        assert!(text(file_line(&app, 0, 40)).contains("└ src/core/a.ts"));
+
+        let mut app = app;
+        let mut highlighter = Highlighter::new(
+            crate::theme::Theme::terminal(),
+            crate::appearance::Appearance::Dark,
+        );
+        let mut anim = Animator::new(false);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 20)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &mut app, &mut highlighter, &mut anim, ""))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| -> String { (0..40).map(|x| buffer[(x, y)].symbol()).collect() };
+        let entry = (0..20).map(row).find(|r| r.contains("b.tsx")).unwrap();
+        assert!(entry.contains("▶"), "{entry}");
+        let reached = (0..20).map(row).find(|r| r.contains("a.ts")).unwrap();
+        assert!(!reached.contains("▶"), "{reached}");
     }
 
     #[test]

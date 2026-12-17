@@ -4,6 +4,7 @@
 
 pub mod config;
 mod ecma;
+pub mod flow;
 mod fsharp;
 pub mod functions;
 pub mod glob;
@@ -16,6 +17,7 @@ mod rust;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use config::{Config, Project};
+pub use flow::Flow;
 pub use functions::{Callers, Function, NameAt};
 
 /// One end of the review: the files in a layer with their text, and every
@@ -179,6 +181,9 @@ pub struct Arch {
     /// Per module, the functions the review adds, changes or removes, with
     /// the modules that call each.
     pub functions: Vec<Vec<Function>>,
+    /// The order to read the changed modules in, by how they call each
+    /// other.
+    pub flow: Flow,
     /// Files in layers whose language rrrev can't read imports from, by
     /// extension, with how many.
     pub unread: BTreeMap<String, usize>,
@@ -285,6 +290,7 @@ impl Arch {
             used_by[e.to].push(i);
         }
         let functions = changed_functions(&modules, &edges, &used_by, base, head);
+        let flow = Flow::build(&modules, &edges, &uses, &used_by, &functions, base, head);
         let mut unread = BTreeMap::new();
         for m in &modules {
             if language(&m.path).is_none() {
@@ -306,6 +312,7 @@ impl Arch {
             uses,
             used_by,
             functions,
+            flow,
             unread,
         }
     }

@@ -288,7 +288,7 @@ pub const SECTIONS: &[Section] = &[
             ("gf", "the files"),
             (
                 "L",
-                "the files list grouped by the layers in .rrrev/arch.toml, top layer first, or as they come again; ]f / [f and ]u / [u follow it. In a stack, each stack layer split into those layers, or whole again. Only with that file",
+                "the files list grouped by the layers in .rrrev/arch.toml, top layer first, or as they come again; ]f / [f and ]u / [u follow it. Inside a layer, files follow the order the change runs in, as trees: each file nothing in the layer leads to, with the files it leads to under it. ▶ marks where the change starts. In a stack, each stack layer split into those layers, or whole again. Only with that file",
             ),
             (
                 "T   :theme",

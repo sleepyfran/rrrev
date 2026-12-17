@@ -174,6 +174,8 @@ impl App {
         fresh.message = None;
         fresh.record_originals();
         *self = fresh;
+        // The architecture is read again for the new diff.
+        self.want_flow();
     }
 }
 

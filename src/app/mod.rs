@@ -40,7 +40,7 @@ pub use context::{context_numbers, context_text, is_above};
 pub use file_view::{FileView, Mark};
 pub use goto::{Place, Target};
 pub use grammars::{EnableLanguage, Grammars};
-pub use layers::LayerGroup;
+pub use layers::{Branch, FileFlow, LayerGroup};
 pub use layers::{layer_title_of, layer_titles};
 pub use lookup::{Hover, ReferencesMenu, hover_text};
 pub use marks::Progress;
@@ -190,6 +190,9 @@ pub struct App {
     arch_config: Option<crate::arch::Project>,
     /// The files under the config's layers; `None` without a config.
     layer_groups: Option<Vec<LayerGroup>>,
+    /// Per file, its place in the order the change reads in, once the
+    /// architecture is read; empty before.
+    flow: Vec<Option<FileFlow>>,
     /// Whether the files list is grouped by layer (`L`).
     pub by_layer: bool,
     /// The "really quit?" question, while it waits for an answer.
@@ -272,6 +275,7 @@ impl App {
             arch: ArchView::default(),
             arch_config: None,
             layer_groups: None,
+            flow: Vec::new(),
             by_layer: false,
             confirm_quit: false,
             pull_request: None,

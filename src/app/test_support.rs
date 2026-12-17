@@ -133,3 +133,84 @@ pub fn comment(app: &mut App, text: &str) {
     type_text(app, text);
     app.update_input(InputAction::Submit);
 }
+
+/// Files under two layers, `ui` over `core`, from a change where `ui/b`
+/// calls `core/c`, which calls `core/a`, and an unchanged page calls
+/// `ui/b`; the diff lists them the other way up.
+pub fn flowing_app() -> (App, Vec<crate::arch::ViewArch>) {
+    flowing_app_of(&[
+        ("src/ui/page.tsx", &["b"]),
+        ("src/ui/b.tsx", &["c"]),
+        ("src/core/c.ts", &["a"]),
+        ("src/core/a.ts", &[]),
+    ])
+}
+
+/// Files under two layers, `ui` over `core`. Each `(path, calls)` defines
+/// a function named after its file that calls the ones named. Every file
+/// but `src/ui/page.tsx` changes, and the diff lists them by path.
+pub fn flowing_app_of(modules: &[(&str, &[&str])]) -> (App, Vec<crate::arch::ViewArch>) {
+    use crate::arch::{Snapshot, ViewArch};
+    use std::collections::BTreeMap;
+    let stem = |path: &str| {
+        let file = path.rsplit('/').next().unwrap();
+        file.split('.').next().unwrap().to_string()
+    };
+    let changed: BTreeMap<&str, ()> = modules
+        .iter()
+        .filter(|(p, _)| *p != "src/ui/page.tsx")
+        .map(|(p, _)| (*p, ()))
+        .collect();
+    let mut app = app_with(changed.keys().map(|p| file(p, &[1])).collect());
+    let project = crate::arch::Project::parse(
+        "[aliases]\n\"@/\" = \"src/\"\n\n\
+         [[layer]]\nname = \"ui\"\nposition = 1\npaths = [\"src/ui/**\"]\n\n\
+         [[layer]]\nname = \"core\"\nposition = 2\npaths = [\"src/core/**\"]\n",
+    )
+    .unwrap();
+    app.set_arch_config(Some(project.clone()));
+    let snapshot = |end: &str| {
+        let files: BTreeMap<String, String> = modules
+            .iter()
+            .map(|(path, calls)| {
+                let mut text = String::new();
+                for call in *calls {
+                    let (target, _) = modules.iter().find(|(p, _)| stem(p) == *call).unwrap();
+                    let target = target.strip_prefix("src/").unwrap();
+                    let target = target.rsplit_once('.').unwrap().0;
+                    text.push_str(&format!("import {{ {call} }} from '@/{target}';\n"));
+                }
+                let body: Vec<String> = calls.iter().map(|c| format!("{c}()")).collect();
+                let end = if *path == "src/ui/page.tsx" { "" } else { end };
+                text.push_str(&format!(
+                    "export function {}() {{ return [{}, '{end}']; }}\n",
+                    stem(path),
+                    body.join(", ")
+                ));
+                (path.to_string(), text)
+            })
+            .collect();
+        Snapshot {
+            all: files.keys().cloned().collect(),
+            files,
+        }
+    };
+    let views = ViewArch::compare_all(
+        &project,
+        &snapshot("old"),
+        &snapshot("new"),
+        &BTreeMap::new(),
+    );
+    (app, views)
+}
+
+/// [`flowing_app`] with the files list by layer and the architecture read.
+pub fn flowing_app_by_layer() -> App {
+    let (mut app, views) = flowing_app();
+    app.update(Action::ToggleByLayer);
+    let Some(super::Effect::LoadArch { job, .. }) = app.effect.take() else {
+        panic!("no load");
+    };
+    app.finish_arch(job, Ok(Some(views)));
+    app
+}

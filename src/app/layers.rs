@@ -1,10 +1,38 @@
 //! The files by layer (`L`): the changed files grouped under the layers
 //! `.rrrev/arch.toml` names, top layer first, without opening the
-//! architecture view. In a stack, each stack layer splits into them
-//! instead. Only there when the project has that file.
+//! architecture view. Inside each layer they follow the order the change
+//! reads in, from where it starts to what that calls, once the
+//! architecture has been read in the background. In a stack, each stack
+//! layer splits into them instead. Only there when the project has that
+//! file.
 
-use super::{App, View};
+use std::collections::HashMap;
+
+use super::{App, ArchState, View};
 use crate::arch::Project;
+
+/// A file's place in the order the change reads in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFlow {
+    /// Where it comes in the whole order.
+    pub rank: usize,
+    /// Whether the change starts here.
+    pub entry: bool,
+    /// Where it sits in its layer's tree.
+    pub branch: Branch,
+}
+
+/// Where a file sits in its layer: at the top, or under the file that
+/// leads to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Branch {
+    /// Nothing in its layer leads to it: where the change starts, or where
+    /// it comes in from another layer.
+    Root,
+    /// Reached from the root above it through files of the same layer;
+    /// `last` for the root's last one.
+    Child { last: bool },
+}
 
 /// A layer and the changed files in it, in the diff's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +129,122 @@ impl App {
             .as_ref()
             .map(|p| group_files(self.diff.files.iter().map(|f| f.path()).enumerate(), p));
         self.arch_config = project;
+        self.flow.clear();
         self.place_stack();
+    }
+
+    /// Reads the architecture in the background when the files list is
+    /// grouped by layer and hasn't been put in reading order yet.
+    pub(super) fn want_flow(&mut self) {
+        if !self.by_layer || self.is_stack() || self.layer_groups.is_none() {
+            return;
+        }
+        let fresh = self.arch.fingerprint == self.diff.fingerprint() && self.arch.layer.is_none();
+        match self.arch.state {
+            ArchState::Loading { .. } => {}
+            ArchState::Ready(_) if fresh => self.apply_flow(),
+            ArchState::Missing | ArchState::Failed(_) if fresh => {}
+            _ if self.effect.is_none() => self.load_arch(),
+            _ => {}
+        }
+    }
+
+    /// Puts each layer's files in the order the change reads in, from the
+    /// architecture just read, as trees: each file nothing in its layer
+    /// leads to, then the files it leads to within the layer under it.
+    /// Files it has no place for keep the diff's order, after the rest.
+    pub(super) fn apply_flow(&mut self) {
+        if self.is_stack() || self.arch.layer.is_some() {
+            return;
+        }
+        // Each changed module's rank, whether it's an entry point, and the
+        // path of what calls it; the first view to place a path wins.
+        let mut placed: HashMap<String, (usize, bool, Option<String>)> = HashMap::new();
+        for view in self.arch.views() {
+            let arch = &view.arch;
+            for &m in &arch.flow.order {
+                let Some(step) = &arch.flow.steps[m] else {
+                    continue;
+                };
+                let rank = placed.len();
+                placed.entry(arch.modules[m].path.clone()).or_insert((
+                    rank,
+                    step.entry,
+                    step.from.map(|f| arch.modules[f].path.clone()),
+                ));
+            }
+        }
+        let files = &self.diff.files;
+        let index: HashMap<&str, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path(), i))
+            .collect();
+        let place: Vec<Option<&(usize, bool, Option<String>)>> =
+            files.iter().map(|f| placed.get(f.path())).collect();
+        let caller: Vec<Option<usize>> = place
+            .iter()
+            .map(|p| p.and_then(|(_, _, from)| index.get(from.as_deref()?).copied()))
+            .collect();
+        let Some(groups) = &mut self.layer_groups else {
+            return;
+        };
+        let mut group_of = vec![None; files.len()];
+        for (g, group) in groups.iter().enumerate() {
+            for &f in &group.files {
+                group_of[f] = Some(g);
+            }
+        }
+        // The top of `file`'s tree: up its callers while they're placed and
+        // in the same layer.
+        let root = |file: usize| {
+            let mut at = file;
+            for _ in 0..files.len() {
+                match caller[at] {
+                    Some(up)
+                        if up != file && place[up].is_some() && group_of[up] == group_of[file] =>
+                    {
+                        at = up
+                    }
+                    _ => break,
+                }
+            }
+            at
+        };
+        let roots: Vec<usize> = (0..files.len()).map(root).collect();
+        let mut flow: Vec<Option<FileFlow>> = vec![None; files.len()];
+        for group in groups {
+            group.files.sort_by_key(|&f| match place[f] {
+                Some((rank, ..)) => (0, place[roots[f]].map_or(0, |p| p.0), roots[f] != f, *rank),
+                None => (1, 0, false, 0),
+            });
+            for (i, &f) in group.files.iter().enumerate() {
+                let Some((rank, entry, _)) = place[f] else {
+                    continue;
+                };
+                let branch = if roots[f] == f {
+                    Branch::Root
+                } else {
+                    let next = group.files.get(i + 1);
+                    Branch::Child {
+                        last: next.is_none_or(|&n| roots[n] != roots[f] || roots[n] == n),
+                    }
+                };
+                flow[f] = Some(FileFlow {
+                    rank: *rank,
+                    entry: *entry,
+                    branch,
+                });
+            }
+        }
+        self.flow = flow;
+    }
+
+    /// Where `file` comes in the order the change reads in, while the files
+    /// list shows it grouped by layer.
+    pub fn file_flow(&self, file: usize) -> Option<&FileFlow> {
+        self.file_groups()?;
+        self.flow.get(file)?.as_ref()
     }
 
     /// The config the stack splits its layers by, while `L` is on.
@@ -180,6 +323,7 @@ impl App {
             }
             .to_string(),
         );
+        self.want_flow();
     }
 
     fn toggle_stack_split(&mut self) {
@@ -232,6 +376,118 @@ paths = ["src/core/**"]
         ]);
         app.set_arch_config(Some(Project::parse(CONFIG).unwrap()));
         app
+    }
+
+    #[test]
+    fn by_layer_reads_the_architecture_and_follows_the_calls_in_each_layer() {
+        let (mut app, views) = flowing_app();
+        app.update(Action::ToggleByLayer);
+        let Some(crate::app::Effect::LoadArch {
+            job, span: None, ..
+        }) = app.effect.take()
+        else {
+            panic!("no load");
+        };
+        assert!(!app.arch.open, "the architecture view stays shut");
+        // Until it's read, the files keep the diff's order.
+        assert_eq!(app.file_groups().unwrap()[1].files, [0, 1]);
+        assert_eq!(app.file_flow(2), None);
+
+        app.finish_arch(job, Ok(Some(views)));
+        let shape: Vec<(&str, &[usize])> = app
+            .file_groups()
+            .unwrap()
+            .iter()
+            .map(|g| (g.title.as_str(), g.files.as_slice()))
+            .collect();
+        assert_eq!(shape, [("ui", &[2][..]), ("core", &[1, 0][..])]);
+        let flow = app.file_flow(2).unwrap();
+        assert!(flow.entry);
+        assert!(!app.file_flow(0).unwrap().entry);
+        // `]f` follows the same order.
+        assert_eq!(app.page_order(), [2, 1, 0]);
+
+        app.update(Action::ToggleByLayer);
+        assert_eq!(app.file_flow(2), None);
+        assert_eq!(app.page_order(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn each_layer_is_a_tree_under_what_nothing_in_it_leads_to() {
+        use super::Branch::{Child, Root};
+        let app = flowing_app_by_layer();
+        let branches: Vec<Option<Branch>> =
+            (0..3).map(|f| app.file_flow(f).map(|s| s.branch)).collect();
+        // `b` starts it; `c` comes in from `ui` and leads to `a`.
+        assert_eq!(
+            branches,
+            [Some(Child { last: true }), Some(Root), Some(Root)]
+        );
+    }
+
+    #[test]
+    fn a_file_that_comes_back_through_another_layer_starts_its_own_tree() {
+        use super::Branch::{Child, Root};
+        // `c` calls `x` in the layer above, which calls back down into
+        // `y`, and calls `z` itself: `z` sits under `c`, and `y` after it.
+        let (mut app, views) = crate::app::test_support::flowing_app_of(&[
+            ("src/ui/page.tsx", &["b"]),
+            ("src/ui/b.tsx", &["c"]),
+            ("src/ui/x.tsx", &["y"]),
+            ("src/core/c.ts", &["x", "z"]),
+            ("src/core/y.ts", &[]),
+            ("src/core/z.ts", &[]),
+        ]);
+        app.update(Action::ToggleByLayer);
+        let Some(crate::app::Effect::LoadArch { job, .. }) = app.effect.take() else {
+            panic!("no load");
+        };
+        app.finish_arch(job, Ok(Some(views)));
+        let name = |f: usize| {
+            app.diff.files[f]
+                .path()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        let shape: Vec<Vec<(String, Branch)>> = app
+            .file_groups()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                g.files
+                    .iter()
+                    .map(|&f| (name(f), app.file_flow(f).unwrap().branch))
+                    .collect()
+            })
+            .collect();
+        let row = |n: &str, b: Branch| (n.to_string(), b);
+        assert_eq!(
+            shape,
+            [
+                vec![row("b.tsx", Root), row("x.tsx", Root)],
+                vec![
+                    row("c.ts", Root),
+                    row("z.ts", Child { last: true }),
+                    row("y.ts", Root),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn by_layer_reuses_an_architecture_already_read() {
+        let (mut app, views) = flowing_app();
+        app.update(Action::OpenArch);
+        let Some(crate::app::Effect::LoadArch { job, .. }) = app.effect.take() else {
+            panic!("no load");
+        };
+        app.finish_arch(job, Ok(Some(views)));
+        app.update(Action::Quit);
+        app.update(Action::ToggleByLayer);
+        assert!(app.effect.is_none());
+        assert_eq!(app.page_order(), [2, 1, 0]);
     }
 
     #[test]
