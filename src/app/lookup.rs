@@ -43,11 +43,13 @@ impl ReferencesMenu {
     }
 }
 
-/// What `gh` showed: the server's text, a line at a time.
+/// What `gh` showed: the server's text as markdown, a line at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hover {
     pub lines: Vec<String>,
     pub scroll: usize,
+    /// The name of the file the symbol is declared in, once known.
+    pub file: Option<String>,
 }
 
 impl App {
@@ -158,10 +160,24 @@ impl App {
                 let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
                 if let Some(note) = note {
                     lines.push(String::new());
-                    lines.push(format!("({note})"));
+                    lines.push(format!("*({note})*"));
                 }
-                self.hover = Some(Hover { lines, scroll: 0 });
+                self.hover = Some(Hover {
+                    lines,
+                    scroll: 0,
+                    file: None,
+                });
             }
+        }
+    }
+
+    /// Where the symbol in the hover box is declared. Only the file's name
+    /// is shown.
+    pub fn set_hover_file(&mut self, path: &std::path::Path) {
+        if let Some(hover) = self.hover.as_mut() {
+            hover.file = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
         }
     }
 
@@ -181,19 +197,28 @@ impl App {
     }
 }
 
-/// The text of a hover answer, which may be markup, a marked string, or a
-/// list of those. Code fences and rules are dropped: the box shows plain
-/// text.
+/// The markdown of a hover answer, which may be markup, a marked string, or
+/// a list of those. Rules are dropped: the code blocks' gutter already sets
+/// the code apart from the docs.
 pub fn hover_text(result: &serde_json::Value) -> String {
     use serde_json::Value;
     fn part(value: &Value) -> String {
         match value {
             Value::String(s) => s.clone(),
-            Value::Object(o) => o
-                .get("value")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
+            Value::Object(o) => {
+                let text = o.get("value").and_then(Value::as_str).unwrap_or("");
+                match (
+                    o.get("language").and_then(Value::as_str),
+                    o.get("kind").and_then(Value::as_str),
+                ) {
+                    (Some(language), _) => format!("```{language}\n{text}\n```"),
+                    // Plain text keeps its lines, as a code block would.
+                    (None, Some("plaintext")) if !text.trim().is_empty() => {
+                        format!("```\n{text}\n```")
+                    }
+                    _ => text.to_string(),
+                }
+            }
             Value::Array(items) => items
                 .iter()
                 .map(part)
@@ -204,11 +229,17 @@ pub fn hover_text(result: &serde_json::Value) -> String {
         }
     }
     let text = part(&result["contents"]);
-    let mut lines: Vec<&str> = text
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("```"))
-        .map(|l| if l.trim() == "---" { "" } else { l })
-        .collect();
+    let mut in_code = false;
+    let mut lines: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+        } else if !in_code && line.trim() == "---" {
+            continue;
+        }
+        lines.push(line);
+    }
+    // Where a rule was, blank lines may now come in twos.
     lines.dedup_by(|a, b| a.trim().is_empty() && b.trim().is_empty());
     lines.join("\n").trim().to_string()
 }
@@ -297,8 +328,10 @@ mod tests {
         app.finish_hover(Ok("fn a()\n\nDocs".into()), Some("may be off"));
         assert_eq!(
             app.hover.as_ref().unwrap().lines,
-            ["fn a()", "", "Docs", "", "(may be off)"]
+            ["fn a()", "", "Docs", "", "*(may be off)*"]
         );
+        app.set_hover_file(std::path::Path::new("/repo/src/a.tsx"));
+        assert_eq!(app.hover.as_ref().unwrap().file.as_deref(), Some("a.tsx"));
         app.update(Action::Down(2));
         assert_eq!(app.hover.as_ref().unwrap().scroll, 2);
         app.update(Action::Cancel);
@@ -310,10 +343,31 @@ mod tests {
     #[test]
     fn reads_every_shape_of_hover() {
         let markup = json!({"contents": {"kind": "markdown", "value": "```rust\nfn a()\n```\n\n---\n\nDocs"}});
-        assert_eq!(hover_text(&markup), "fn a()\n\nDocs");
+        assert_eq!(hover_text(&markup), "```rust\nfn a()\n```\n\nDocs");
         let marked = json!({"contents": [{"language": "rust", "value": "fn a()"}, "Docs"]});
-        assert_eq!(hover_text(&marked), "fn a()\n\nDocs");
+        assert_eq!(hover_text(&marked), "```rust\nfn a()\n```\n\nDocs");
         assert_eq!(hover_text(&json!({"contents": "x"})), "x");
+        let plain = json!({"contents": {"kind": "plaintext", "value": "type A = {\n    a: 1;\n}"}});
+        assert_eq!(hover_text(&plain), "```\ntype A = {\n    a: 1;\n}\n```");
         assert_eq!(hover_text(&serde_json::Value::Null), "");
+    }
+
+    #[test]
+    fn keeps_rules_inside_code_and_drops_the_rest() {
+        // What the TypeScript server sends: no blank line after the fence.
+        let markup = json!({"contents": {"kind": "markdown",
+            "value": "```typescript\ntype A = 'a'\n```\nWhere it's shown."}});
+        assert_eq!(
+            hover_text(&markup),
+            "```typescript\ntype A = 'a'\n```\nWhere it's shown."
+        );
+        let inside = json!({"contents": "```yaml\n---\na: 1\n```"});
+        assert_eq!(hover_text(&inside), "```yaml\n---\na: 1\n```");
+        // Code after code stays together.
+        let two = json!({"contents": "```rust\nmod a\n```\n\n```rust\nfn b()\n```"});
+        assert_eq!(
+            hover_text(&two),
+            "```rust\nmod a\n```\n\n```rust\nfn b()\n```"
+        );
     }
 }

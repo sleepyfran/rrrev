@@ -435,7 +435,9 @@ fn initialize_params(root: &Path) -> Value {
                 "typeDefinition": {"linkSupport": true},
                 "implementation": {"linkSupport": true},
                 "references": {},
-                "hover": {"contentFormat": ["plaintext", "markdown"]},
+                // Markdown keeps a signature apart from its docs; in plain
+                // text some servers run the two together.
+                "hover": {"contentFormat": ["markdown", "plaintext"]},
             },
         },
     })

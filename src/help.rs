@@ -66,7 +66,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             (
                 "gh",
-                "what the language server says about the symbol under the cursor: its type, signature and docs",
+                "what the language server says about the symbol under the cursor: its type, signature and docs, titled with the file it's declared in",
             ),
             ("C-o", "back to where gd or gr jumped from"),
             (

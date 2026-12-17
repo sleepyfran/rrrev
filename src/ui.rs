@@ -115,7 +115,10 @@ pub fn render(
     );
     // The hover box goes over the code it's about, which stays bright.
     let under_hover = frame.buffer_mut().clone();
-    let hover = app.hover.is_some().then(|| render_hover(frame, main, app));
+    let hover = app
+        .hover
+        .is_some()
+        .then(|| render_hover(frame, main, app, highlighter));
     anim.popup(frame.buffer_mut(), Popup::Hover, hover, Some(&under_hover));
     let help = app
         .help_scroll
@@ -437,29 +440,29 @@ fn render_references(frame: &mut Frame, area: Rect, app: &App) -> Rect {
     rect
 }
 
-/// `gh`'s box: the server's text, wrapped, over the symbol it's
-/// about (or in the middle of the code when the symbol isn't on screen).
-/// Returns where it was drawn.
-fn render_hover(frame: &mut Frame, area: Rect, app: &App) -> Rect {
+/// `gh`'s box: the server's markdown, with its code highlighted, over the
+/// symbol it's about (or in the middle of the code when the symbol isn't on
+/// screen), titled with the file it's declared in. Returns where it was
+/// drawn.
+fn render_hover(frame: &mut Frame, area: Rect, app: &App, highlighter: &mut Highlighter) -> Rect {
     let p = app.palette;
     let Some(hover) = &app.hover else {
         return Rect::default();
     };
     let width = 90.min(area.width.saturating_sub(4));
     let inner_width = width.saturating_sub(4) as usize;
-    let lines: Vec<Line> = hover
-        .lines
-        .iter()
-        // Lines that fit keep their indentation; longer ones wrap at words.
-        .flat_map(|l| {
-            if l.chars().count() <= inner_width {
-                vec![l.clone()]
-            } else {
-                crate::text::wrap_words(l, inner_width)
-            }
-        })
-        .map(|l| Line::from(format!(" {l}")))
-        .collect();
+    let lines: Vec<Line> = markdown::render(
+        &hover.lines.join("\n"),
+        inner_width,
+        &p,
+        &mut |tag, source| highlighter.snippet(tag, source),
+    )
+    .into_iter()
+    .map(|mut line| {
+        line.spans.insert(0, Span::raw(" "));
+        line
+    })
+    .collect();
     let height = (lines.len() as u16 + 2)
         .min(area.height.saturating_sub(2))
         .max(3);
@@ -467,9 +470,12 @@ fn render_hover(frame: &mut Frame, area: Rect, app: &App) -> Rect {
         Some(cell) => anchored(area, cell, width, height),
         None => centered(area, width, height),
     };
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_style(Style::new().fg(p.blue))
         .title_bottom(Line::from(" j/k scroll · any other key closes ").dim());
+    if let Some(file) = &hover.file {
+        block = block.title(Span::styled(format!(" {file} "), Style::new().bold()));
+    }
     let inner = block.inner(rect);
     clear(frame, rect, &p);
     frame.render_widget(block, rect);

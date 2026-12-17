@@ -28,6 +28,7 @@
 - [x] Copy every comment for an agent (`Y`); copy lines (`y`).
 - [x] A real parser (tree-sitter) for the scopes: Rust, Python, JS, TS/TSX, Go, Java, C, C++, C#, Ruby, Swift, Kotlin, Lua and F#, once enabled with `rrrev lang enable`; other files still go by indentation.
 - [x] Load tree-sitter grammars at runtime: `rrrev lang enable <name>` fetches a grammar at the commit `languages.toml` pins and builds it into `~/.local/share/rrrev/grammars`; `rrrev lang list` shows what's enabled and whether each LSP server is in Mason. Scope rules live in `src/languages/queries/<lang>/scopes.scm`.
+- [x] The `gh` box renders the server's markdown with its code highlighted and set apart from the docs, and the name of the file the symbol is declared in as its title.
 - [x] Offer to build a language's grammar in the app, the first time the cursor reaches one of its files; it builds in the background and colours and breadcrumbs follow without a restart.
 - [x] Fold plumbing: hunks that only change imports or exports (`plumbing.scm` per language) start folded, files that are all plumbing (lockfiles too) fold whole with a badge, and both count as done.
 - [x] Fold plumbing lines inside a hunk that also changes code, to one `▸ plumbing` row each run.

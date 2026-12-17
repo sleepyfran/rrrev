@@ -488,6 +488,10 @@ fn run(
     // The question out to a language server, if any: a new one calls off
     // the last, so only the latest answer counts.
     let mut asked: Option<Asked> = None;
+    // Alongside `gh`: where the symbol is declared, for the box's title, and
+    // that answer when it comes before the hover's.
+    let mut declared: Option<(usize, u64)> = None;
+    let mut declared_at: Option<PathBuf> = None;
     // The architecture view's questions about who calls each function, out
     // to the servers, and the ones to ask again once a server is ready.
     let mut calls: HashMap<(usize, u64), CallAsked> = HashMap::new();
@@ -521,6 +525,21 @@ fn run(
                 take_calls(lsp, app, reply, call, &mut calls_later);
                 continue;
             }
+            if declared
+                .take_if(|d| *d == (reply.server, reply.id))
+                .is_some()
+            {
+                let path = reply
+                    .result
+                    .ok()
+                    .and_then(|r| lsp::locations(&r).into_iter().next())
+                    .map(|(path, _, _)| path);
+                match (&path, &app.hover) {
+                    (Some(path), Some(_)) => app.set_hover_file(path),
+                    _ => declared_at = path,
+                }
+                continue;
+            }
             let Some(asked) = asked.take_if(|a| (a.server, a.id) == (reply.server, reply.id))
             else {
                 continue;
@@ -544,7 +563,10 @@ fn run(
                     app.finish_references(targets, asked.note);
                 }
                 Question::Hover => {
-                    app.finish_hover(reply.result.map(|r| app::hover_text(&r)), asked.note)
+                    app.finish_hover(reply.result.map(|r| app::hover_text(&r)), asked.note);
+                    if let Some(path) = declared_at.take() {
+                        app.set_hover_file(&path);
+                    }
                 }
             }
         }
@@ -840,10 +862,22 @@ fn run(
             Some(Effect::References { spot }) => {
                 ask(lsp, app, &mut asked, Question::References, &spot)
             }
-            Some(Effect::Hover { spot }) => ask(lsp, app, &mut asked, Question::Hover, &spot),
+            Some(Effect::Hover { spot }) => {
+                ask(lsp, app, &mut asked, Question::Hover, &spot);
+                if let Some((server, id)) = declared.take() {
+                    lsp.server(server).cancel(id);
+                }
+                declared_at = None;
+                if asked.is_some() {
+                    declared = ask_about(lsp, "textDocument/definition", &spot)
+                        .ok()
+                        .map(|(server, id, _)| (server, id));
+                }
+            }
             Some(Effect::Lsp { restart }) => {
                 if restart {
                     asked = None;
+                    declared = None;
                     lsp.stop_all();
                     start_servers(lsp, app);
                 }
