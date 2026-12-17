@@ -464,7 +464,7 @@ impl App {
             _ => None,
         });
         match file {
-            Some((path, line)) => self.effect = Some(Effect::OpenFile { path, line }),
+            Some((path, line)) => self.effect = Some(Effect::OpenInEditor { path, line }),
             None => self.message = Some("No file on this slide to open".to_string()),
         }
     }

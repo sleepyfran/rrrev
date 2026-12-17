@@ -613,7 +613,7 @@ fn a_first_tour_writes_the_big_picture_and_opens_it_over_the_menu() {
     app.walkthrough_action(WalkthroughAction::Open);
     assert_eq!(
         app.effect.take(),
-        Some(Effect::OpenFile {
+        Some(Effect::OpenInEditor {
             path: "src/main.rs".into(),
             line: 2,
         })

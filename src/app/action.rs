@@ -126,6 +126,8 @@ pub enum Action {
     OpenArch,
     /// `T`: the theme picker.
     PickTheme,
+    /// `<space><space>`: the file finder.
+    FindFile,
     Select,
     /// `gd` / `gy` / `gi`: ask the language server where the symbol under
     /// the cursor is defined.
@@ -254,7 +256,7 @@ pub enum Effect {
         span: Option<Span>,
     },
     /// In a tour, `Enter` on a slide: open `path` in the editor at `line`.
-    OpenFile {
+    OpenInEditor {
         path: String,
         line: u32,
     },
@@ -314,6 +316,13 @@ pub enum Effect {
         job: u64,
         moves: std::collections::BTreeMap<String, String>,
         span: Option<crate::diff::Span>,
+    },
+    /// List the repository's files, then call `finish_list_files`.
+    ListFiles,
+    /// Read a file outside the review from disk, then call
+    /// `finish_open_file`.
+    OpenFile {
+        path: String,
     },
     /// Post the review to the pull request in the background, then call
     /// `finish_post`.

@@ -9,9 +9,11 @@ use ratatui::{
 use std::ops::Range;
 
 mod arch;
+mod file_finder;
 mod pr_picker;
 mod walkthrough;
 use arch::render_arch;
+use file_finder::render_file_finder;
 pub use pr_picker::render_pr_picker;
 use walkthrough::{render_walkthrough, render_walkthrough_menu};
 
@@ -73,6 +75,7 @@ pub fn render(
         || app.comments_menu.is_some()
         || app.walkthrough_menu.is_some()
         || app.references.is_some()
+        || app.file_finder.is_some()
     {
         dim_backdrop(frame, &app.palette);
     }
@@ -113,6 +116,11 @@ pub fn render(
         references,
         Some(&under),
     );
+    let finder = app
+        .file_finder
+        .is_some()
+        .then(|| render_file_finder(frame, frame.area(), app));
+    anim.popup(frame.buffer_mut(), Popup::Files, finder, Some(&under));
     // The hover box goes over the code it's about, which stays bright.
     let under_hover = frame.buffer_mut().clone();
     let hover = app
@@ -2702,6 +2710,7 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
         _ if app.confirm_quit => " QUIT ",
         _ if app.confirm_post.is_some() => " POST ",
         _ if app.comments_menu.is_some() => " COMMENTS ",
+        _ if app.file_finder.is_some() => " FIND ",
         _ if app.references.is_some() => " REFERENCES ",
         _ if app.theme_picker.is_some() => " THEME ",
         (_, Focus::Sidebar) => " FILES ",
@@ -2785,6 +2794,7 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
                     || app.theme_picker.is_some()
                     || app.comments_menu.is_some()
                     || app.references.is_some()
+                    || app.file_finder.is_some()
                     || app.hover.is_some() =>
                 {
                     " "
@@ -2934,6 +2944,55 @@ mod tests {
         }
         // doom-nord's background, away from the bars and the picker.
         assert_eq!(buffer[(2, 10)].bg, Color::Rgb(0x2E, 0x34, 0x40));
+    }
+
+    #[test]
+    fn draws_the_file_finder_in_narrow_and_wide_panes() {
+        use crate::app::{Action, FinderAction, test_support::*};
+        use crate::input::InputAction;
+        use crate::repo_files::RepoFiles;
+        use crate::theme::Theme;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        for width in [50, 120] {
+            let mut app = app_with(vec![file(
+                "libs/shared/i18n-assets/en/locations.json",
+                &[1],
+            )]);
+            let mut highlighter =
+                Highlighter::new(Theme::terminal(), crate::appearance::Appearance::Dark);
+            let mut anim = Animator::new(false);
+            let mut terminal = Terminal::new(TestBackend::new(width, 14)).unwrap();
+            app.update(Action::FindFile);
+            app.finish_list_files(Ok(RepoFiles {
+                paths: vec![
+                    "libs/automation/hyperautomation/features/src/hooks/use-consume-location-state.ts".into(),
+                    "README.md".into(),
+                ],
+                scoped: true,
+            }));
+            for c in "locat".chars() {
+                app.finder_action(FinderAction::Input(InputAction::Insert(c)));
+            }
+            terminal
+                .draw(|frame| render(frame, &mut app, &mut highlighter, &mut anim, ""))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<String> = (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect();
+            let shown = rows.concat();
+            assert!(shown.contains("Files (scoped)"));
+            assert!(shown.contains("› locat"));
+            assert!(shown.contains("2/3"));
+            assert!(shown.contains("locations.json"));
+            assert!(shown.contains("location-state.ts"));
+            assert!(!shown.contains("README"));
+        }
     }
 
     #[test]

@@ -110,6 +110,14 @@ pub const SECTIONS: &[Section] = &[
             ("*", "search for the word under the cursor, without moving"),
             ("n / N", "next / previous match"),
             ("Esc", "clear the highlight"),
+            (
+                "<space><space>",
+                "find a file: the review's files rank higher, the rest of the repository comes after. A `.grep-scope` file at the root (one folder per line) keeps the rest to those folders. Enter opens a changed file in the diff, any other in the file view; C-o comes back",
+            ),
+            (
+                "in the finder",
+                "type to narrow down; ↑ / ↓ or C-n / C-p move; Esc closes",
+            ),
         ],
     },
     Section {

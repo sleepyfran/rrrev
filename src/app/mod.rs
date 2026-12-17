@@ -10,6 +10,7 @@ mod command;
 mod comments;
 mod comments_menu;
 mod context;
+mod file_finder;
 mod file_view;
 mod goto;
 mod grammars;
@@ -37,6 +38,7 @@ pub use ask::{Answer, AskPanel};
 pub use column::FindChar;
 pub use comments_menu::{CommentsMenu, DismissCopied};
 pub use context::{context_numbers, context_text, is_above};
+pub use file_finder::{FileFinder, FinderAction};
 pub use file_view::{FileView, Mark};
 pub use goto::{Place, Target};
 pub use grammars::{EnableLanguage, Grammars};
@@ -174,6 +176,8 @@ pub struct App {
     pub grammars: Grammars,
     /// The whole file the cursor was on, while it's open over the diff.
     pub file_view: Option<FileView>,
+    /// The file finder (`<space><space>`), while it's open.
+    pub file_finder: Option<FileFinder>,
     /// Where `gd` and its kin jumped from, for `C-o`.
     jumps: Vec<goto::Jump>,
     /// `gr`'s list, while it's open.
@@ -268,6 +272,7 @@ impl App {
             language_prompt: None,
             grammars: Grammars::default(),
             file_view: None,
+            file_finder: None,
             jumps: Vec::new(),
             references: None,
             hover: None,
@@ -341,6 +346,10 @@ impl App {
             self.update_walkthrough_menu(action);
             return;
         }
+        if self.file_finder.is_some() {
+            // Its keys go to `finder_action`.
+            return;
+        }
         if self.arch.open {
             // It has its own keys; the help, the command line and closing
             // get through.
@@ -369,6 +378,10 @@ impl App {
         }
         if self.references.is_some() {
             self.update_references(action);
+            return;
+        }
+        if action == Action::FindFile && self.comments_menu.is_none() && !self.show_verdict {
+            self.find_file();
             return;
         }
         let mut action = action;
@@ -479,6 +492,7 @@ impl App {
             Action::OpenWalkthrough => self.open_walkthrough(),
             Action::OpenArch => self.open_arch(),
             Action::PickTheme => self.open_theme_picker(),
+            Action::FindFile => self.find_file(),
             Action::Select => match self.current_row() {
                 Some(Row::File { .. } | Row::Hunk { .. } | Row::Plumbing { .. }) => {
                     self.toggle_fold()

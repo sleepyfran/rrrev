@@ -5,6 +5,9 @@
 - [x] `?` help overlay listing every keybinding and `:` command.
 - [x] `/` search across the whole diff, with `n` / `N` for next and previous match.
 - [x] `*` searches for the word under the cursor and highlights it without moving the cursor or scrolling; `n` / `N` go from there.
+- [x] `<space><space>` finds a file: the review's files rank higher and the rest of the repository follows, kept to the folders of a `.grep-scope` at the root (or the main checkout's, from a worktree). Enter opens a changed file in the diff and any other in the file view; `C-o` comes back.
+- [ ] The file finder has no preview, and a file opened from it is read from disk, so in a review of other commits it shows the working tree's version.
+- [ ] No way to ignore `.grep-scope` from the file finder for a one-off search of the whole repository.
 - [x] Stop the `claude` process when quitting during a walkthrough or a question.
 - [x] Drop `:organize`, its plan view (`gp`) and its inline agent notes: `.rrrev/arch.toml` and `L` order the review now.
 - [x] `:walkthrough` opens a picker: a saved walkthrough, or a new one of everything, of the stack layer under the cursor (`:walkthrough all` / `layer`), or of a part you describe (`:walkthrough about <what>`). One is kept per scope and dropped once its hunks change.

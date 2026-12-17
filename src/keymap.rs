@@ -1,6 +1,8 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{Action, ArchAction, FindChar, GoTo, VerdictAction, View, WalkthroughAction};
+use crate::app::{
+    Action, ArchAction, FindChar, FinderAction, GoTo, VerdictAction, View, WalkthroughAction,
+};
 use crate::input::InputAction;
 
 /// Turns key presses into actions, handling vim-style counts (`5j`) and
@@ -15,7 +17,10 @@ impl KeyHandler {
     /// Keys typed so far for an unfinished command, shown like vim's `showcmd`.
     pub fn pending(&self) -> String {
         let count = self.count.map(|c| c.to_string()).unwrap_or_default();
-        let prefix = self.prefix.map(String::from).unwrap_or_default();
+        let prefix = match self.prefix {
+            Some(' ') => "␣".to_string(),
+            prefix => prefix.map(String::from).unwrap_or_default(),
+        };
         count + &prefix
     }
 
@@ -45,7 +50,9 @@ impl KeyHandler {
         let count = self.count.take();
         let n = count.unwrap_or(1);
         let action = match (self.prefix.take(), key.code) {
-            (None, KeyCode::Char(c @ ('g' | 'z' | ']' | '[' | 'd' | 'f' | 'F' | 't'))) if !ctrl => {
+            (None, KeyCode::Char(c @ ('g' | 'z' | ']' | '[' | 'd' | 'f' | 'F' | 't' | ' ')))
+                if !ctrl =>
+            {
                 self.prefix = Some(c);
                 self.count = count;
                 return None;
@@ -58,6 +65,7 @@ impl KeyHandler {
                     till: p == 't',
                 },
             },
+            (Some(' '), KeyCode::Char(' ')) => Action::FindFile,
             (Some('g'), KeyCode::Char('g')) => Action::Top,
             (Some('g'), KeyCode::Char('s')) => Action::ShowView(View::Stack),
             (Some('g'), KeyCode::Char('f')) => Action::ShowView(View::Files),
@@ -243,6 +251,24 @@ pub fn confirm_action(key: KeyEvent) -> Option<bool> {
     }
 }
 
+/// Keys in the file finder: typing goes to the query, readline-style, and
+/// the arrows, `C-n` / `C-p` or `C-j` / `C-k` move through the list.
+pub fn finder_action(key: KeyEvent) -> Option<FinderAction> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    Some(match key.code {
+        KeyCode::Esc => FinderAction::Close,
+        KeyCode::Char('c') if ctrl => FinderAction::Close,
+        KeyCode::Enter => FinderAction::Open,
+        KeyCode::Down | KeyCode::Tab => FinderAction::Down(1),
+        KeyCode::Up | KeyCode::BackTab => FinderAction::Up(1),
+        KeyCode::Char('n' | 'j') if ctrl => FinderAction::Down(1),
+        KeyCode::Char('p' | 'k') if ctrl => FinderAction::Up(1),
+        KeyCode::PageDown => FinderAction::Down(10),
+        KeyCode::PageUp => FinderAction::Up(10),
+        _ => FinderAction::Input(input_action(key)?),
+    })
+}
+
 /// Keys for the comment box and the `:` line, readline-style.
 pub fn input_action(key: KeyEvent) -> Option<InputAction> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -320,6 +346,41 @@ mod tests {
         assert_eq!(press(&mut h, "2]s"), Some(Action::NextLayer(2)));
         assert_eq!(press(&mut h, "[s"), Some(Action::PrevLayer(1)));
         assert_eq!(press(&mut h, "p"), None);
+        assert_eq!(press(&mut h, " "), None);
+        assert_eq!(h.pending(), "␣");
+        assert_eq!(press(&mut h, " "), Some(Action::FindFile));
+        assert_eq!(press(&mut h, " j"), None);
+        assert_eq!(press(&mut h, "j"), Some(Action::Down(1)));
+    }
+
+    #[test]
+    fn finder_keys_type_or_move() {
+        let key = |code, modifiers| KeyEvent::new(code, modifiers);
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            finder_action(key(KeyCode::Char('j'), none)),
+            Some(FinderAction::Input(InputAction::Insert('j')))
+        );
+        assert_eq!(
+            finder_action(key(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+            Some(FinderAction::Down(1))
+        );
+        assert_eq!(
+            finder_action(key(KeyCode::Up, none)),
+            Some(FinderAction::Up(1))
+        );
+        assert_eq!(
+            finder_action(key(KeyCode::Char('u'), KeyModifiers::CONTROL)),
+            Some(FinderAction::Input(InputAction::ClearToStart))
+        );
+        assert_eq!(
+            finder_action(key(KeyCode::Enter, none)),
+            Some(FinderAction::Open)
+        );
+        assert_eq!(
+            finder_action(key(KeyCode::Esc, none)),
+            Some(FinderAction::Close)
+        );
     }
 
     #[test]

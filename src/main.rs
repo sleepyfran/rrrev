@@ -17,6 +17,7 @@ mod languages;
 mod lsp;
 mod markdown;
 mod pr_picker;
+mod repo_files;
 mod review;
 mod rex;
 mod text;
@@ -481,6 +482,7 @@ fn run(
     let (reviews_tx, reviews): (Sender<ReviewLoad>, Receiver<ReviewLoad>) = mpsc::channel();
     let (archs_tx, archs): (Sender<ArchResult>, Receiver<ArchResult>) = mpsc::channel();
     let (posts_tx, posts): (Sender<PostResult>, Receiver<PostResult>) = mpsc::channel();
+    let (listings_tx, listings) = mpsc::channel();
     let mut asking: Option<Running> = None;
     let mut walking: Option<Running> = None;
     let mut anim = Animator::from_env();
@@ -643,6 +645,9 @@ fn run(
         while let Ok(result) = posts.try_recv() {
             app.finish_post(result);
         }
+        while let Ok(files) = listings.try_recv() {
+            app.finish_list_files(files);
+        }
         while let Ok((name, result)) = builds.try_recv() {
             if result.is_ok() {
                 // What was looked up while it was missing goes, so the
@@ -682,6 +687,10 @@ fn run(
             } else if app.confirm_post.is_some() {
                 if let Some(post) = keymap::confirm_action(key) {
                     app.answer_post(post);
+                }
+            } else if app.file_finder.is_some() {
+                if let Some(action) = keymap::finder_action(key) {
+                    app.finder_action(action);
                 }
             } else if app.is_typing() {
                 if let Some(action) = keymap::input_action(key) {
@@ -806,7 +815,7 @@ fn run(
                     thread,
                 });
             }
-            Some(Effect::OpenFile { path, line }) => {
+            Some(Effect::OpenInEditor { path, line }) => {
                 let file = source.workdir().join(&path);
                 if let Err(e) = open_in_neovim(terminal, source.workdir(), &file, line, 1) {
                     app.message = Some(format!("error: {e:#}"));
@@ -902,6 +911,18 @@ fn run(
                     }
                     Err(e) => app.finish_arch(job, Err(e)),
                 }
+            }
+            Some(Effect::ListFiles) => {
+                // Listing a big repository's new files takes a moment; the
+                // finder opens on the review's files meanwhile.
+                let (done, dir) = (listings_tx.clone(), source.workdir().to_path_buf());
+                thread::spawn(move || {
+                    let _ = done.send(repo_files::list(&dir).map_err(|e| format!("{e:#}")));
+                });
+            }
+            Some(Effect::OpenFile { path }) => {
+                let lines = read_text(&source.workdir().join(&path));
+                app.finish_open_file(path, lines);
             }
             Some(Effect::PostReview { pr, post }) => {
                 // A request or two to GitHub; the screen carries on. Quitting
@@ -1267,6 +1288,15 @@ fn open_in_neovim(
 }
 
 /// A file's text as the diff splits it, or `None` if it can't be read.
+/// A file to show in the file view, unless it's binary.
+fn read_text(path: &Path) -> Result<diff::Source, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.iter().take(8000).any(|&b| b == 0) {
+        return Err("a binary file, with no text to show".to_string());
+    }
+    Ok(diff::Sources::lines(&bytes))
+}
+
 fn read_source(path: &Path) -> Option<diff::Source> {
     watch::read(path)
 }

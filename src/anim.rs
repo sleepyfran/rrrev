@@ -85,6 +85,7 @@ pub enum Popup {
     Comments,
     Walkthroughs,
     References,
+    Files,
     Hover,
     Language,
     Confirm,
@@ -108,6 +109,7 @@ impl Popup {
             | Popup::Comments
             | Popup::Walkthroughs
             | Popup::References
+            | Popup::Files
             | Popup::Hover
             | Popup::Language
             | Popup::Confirm => Anchor::Center,
