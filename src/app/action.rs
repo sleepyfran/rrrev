@@ -78,6 +78,8 @@ pub enum Action {
     StartSearch,
     SearchNext(usize),
     SearchPrev(usize),
+    /// `*`: search for the word under the cursor, without moving.
+    SearchWord,
     ToggleHelp,
     ToggleFocus,
     FocusDiff,

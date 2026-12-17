@@ -107,6 +107,7 @@ pub const SECTIONS: &[Section] = &[
                 "/text",
                 "search the whole diff (case-insensitive unless it has capitals)",
             ),
+            ("*", "search for the word under the cursor, without moving"),
             ("n / N", "next / previous match"),
             ("Esc", "clear the highlight"),
         ],

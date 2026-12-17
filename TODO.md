@@ -4,6 +4,7 @@
 
 - [x] `?` help overlay listing every keybinding and `:` command.
 - [x] `/` search across the whole diff, with `n` / `N` for next and previous match.
+- [x] `*` searches for the word under the cursor and highlights it without moving the cursor or scrolling; `n` / `N` go from there.
 - [x] Stop the `claude` process when quitting during a walkthrough or a question.
 - [x] Drop `:organize`, its plan view (`gp`) and its inline agent notes: `.rrrev/arch.toml` and `L` order the review now.
 - [x] `:walkthrough` opens a picker: a saved walkthrough, or a new one of everything, of the stack layer under the cursor (`:walkthrough all` / `layer`), or of a part you describe (`:walkthrough about <what>`). One is kept per scope and dropped once its hunks change.

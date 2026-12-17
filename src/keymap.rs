@@ -132,6 +132,7 @@ impl KeyHandler {
             (None, KeyCode::Char('/')) => Action::StartSearch,
             (None, KeyCode::Char('n')) => Action::SearchNext(n),
             (None, KeyCode::Char('N')) => Action::SearchPrev(n),
+            (None, KeyCode::Char('*')) => Action::SearchWord,
             (None, KeyCode::Char('?')) => Action::ToggleHelp,
             (None, KeyCode::Char('a')) => Action::Ask,
             (None, KeyCode::Char('A')) => Action::ToggleAskPanel,
@@ -301,6 +302,7 @@ mod tests {
         assert_eq!(press(&mut h, "3n"), Some(Action::SearchNext(3)));
         assert_eq!(press(&mut h, "N"), Some(Action::SearchPrev(1)));
         assert_eq!(press(&mut h, "/"), Some(Action::StartSearch));
+        assert_eq!(press(&mut h, "*"), Some(Action::SearchWord));
         assert_eq!(press(&mut h, "?"), Some(Action::ToggleHelp));
         assert_eq!(press(&mut h, "2[e"), Some(Action::ExpandAbove(2)));
         assert_eq!(press(&mut h, "]e"), Some(Action::ExpandBelow(1)));

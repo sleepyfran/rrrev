@@ -297,6 +297,7 @@ impl App {
             Action::StartSearch => self.start_search(),
             Action::SearchNext(n) => self.search_next(n, true),
             Action::SearchPrev(n) => self.search_next(n, false),
+            Action::SearchWord => self.search_word(),
             Action::ToggleHelp => self.help_scroll = Some(0),
             Action::Select if view.side == Side::Old => {
                 self.message = Some(format!(

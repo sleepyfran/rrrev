@@ -103,6 +103,21 @@ impl App {
         self.column_on_match(&query);
     }
 
+    /// `*`: makes the word under the cursor the search and highlights it,
+    /// leaving the cursor and scroll where they are; `n` / `N` go from there.
+    pub(super) fn search_word(&mut self) {
+        let word = match &self.file_view {
+            Some(view) => view.caret.word(&view.lines[..]),
+            None => self.word_under_cursor(),
+        };
+        let Some(word) = word else {
+            self.message = Some("No word under the cursor".to_string());
+            return;
+        };
+        self.search = Some(word);
+        self.highlight_search = true;
+    }
+
     /// `Esc` in normal mode: hides matches, but `n` still finds the next one.
     pub(super) fn clear_search_highlight(&mut self) {
         self.highlight_search = false;
@@ -221,6 +236,29 @@ mod tests {
         app.update(Action::PrevFile(1));
         search(&mut app, "b.rs 0 3");
         assert_eq!(app.current_row(), Some(Row::File { file: 1 }));
+    }
+
+    #[test]
+    fn star_searches_the_word_under_the_cursor_without_moving() {
+        let mut app = sample_app();
+        app.update(Action::Down(4));
+        let (row, scroll) = (app.cursor, app.scroll);
+        // Line contents are "<path> <hunk> <line>": the cursor starts on "a".
+        app.update(Action::SearchWord);
+        assert_eq!(app.highlighted_search(), Some("a"));
+        assert_eq!((app.cursor, app.scroll), (row, scroll));
+
+        // From the "." it takes the next word along the line.
+        app.update(Action::Right(1));
+        app.update(Action::SearchWord);
+        assert_eq!(app.highlighted_search(), Some("rs"));
+        assert_eq!((app.cursor, app.scroll), (row, scroll));
+
+        // A row without code has no word, and keeps the last search.
+        app.update(Action::Top);
+        app.update(Action::SearchWord);
+        assert_eq!(app.message.as_deref(), Some("No word under the cursor"));
+        assert_eq!(app.highlighted_search(), Some("rs"));
     }
 
     #[test]

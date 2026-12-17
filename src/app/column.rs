@@ -276,6 +276,28 @@ impl Caret {
         }
     }
 
+    /// The word under the cursor, or the next one on its line, as `*` in vim
+    /// picks it: keyword characters first, then any run of non-blanks.
+    pub(super) fn word(&self, lines: &(impl CodeLines + ?Sized)) -> Option<String> {
+        let (chars, column) = self.chars(lines).zip(self.on(lines))?;
+        let rest = chars.get(column..)?;
+        let start = column
+            + rest
+                .iter()
+                .position(|&c| class(c, false) == 2)
+                .or_else(|| rest.iter().position(|c| !c.is_whitespace()))?;
+        let here = class(chars[start], false);
+        let mut from = start;
+        while from > 0 && class(chars[from - 1], false) == here {
+            from -= 1;
+        }
+        let mut to = start;
+        while chars.get(to).is_some_and(|&c| class(c, false) == here) {
+            to += 1;
+        }
+        Some(chars[from..to].iter().collect())
+    }
+
     /// Puts the column on the first match of `query` on its line.
     pub(super) fn move_to_match(&mut self, lines: &(impl CodeLines + ?Sized), query: &str) {
         let Some(text) = lines.code(self.line) else {
@@ -320,6 +342,11 @@ impl App {
         let mut caret = self.caret();
         caret.apply(&Rows(self), action);
         (self.cursor, self.column) = (caret.line, caret.column);
+    }
+
+    /// The word `*` searches for in the diff.
+    pub(super) fn word_under_cursor(&self) -> Option<String> {
+        self.caret().word(&Rows(self))
     }
 
     /// After a search lands on a row, puts the column on the first match.

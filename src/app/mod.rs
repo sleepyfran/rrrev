@@ -453,6 +453,7 @@ impl App {
             Action::StartSearch => self.start_search(),
             Action::SearchNext(n) => self.search_next(n, true),
             Action::SearchPrev(n) => self.search_next(n, false),
+            Action::SearchWord => self.search_word(),
             Action::ToggleHelp => self.help_scroll = Some(0),
             Action::ToggleFocus => self.toggle_focus(),
             Action::FocusDiff => self.focus = Focus::Diff,
