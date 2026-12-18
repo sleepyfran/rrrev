@@ -734,6 +734,7 @@ mod tests {
             code: vec!["+let x = 1;".into()],
             text: "Why?\n".into(),
             outdated,
+            changed_later: None,
         }
     }
 

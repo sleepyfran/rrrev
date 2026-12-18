@@ -2,6 +2,7 @@
 
 pub mod git;
 pub mod jj;
+pub mod later;
 pub mod plumbing;
 pub mod scope;
 pub mod stack;
@@ -14,6 +15,9 @@ use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+/// The title of a stack's group for what isn't committed yet.
+pub const UNCOMMITTED: &str = "Not committed yet";
 
 /// Anything that can produce a diff to review. Only git exists today (jj is
 /// read through git); a piped-in patch would be a further implementation.
@@ -48,6 +52,9 @@ pub struct Diff {
     /// Which of its source's ways of looking this was loaded with, so one
     /// loaded before the user switched isn't shown after; 0 for most.
     pub generation: u64,
+    /// Where layers above change the lines each layer adds, found the
+    /// first time it's asked for.
+    later: OnceLock<later::Later>,
 }
 
 /// A file's full text, line by line.
@@ -142,7 +149,13 @@ impl Diff {
             plumbing: Vec::new(),
             layers: Vec::new(),
             generation: 0,
+            later: OnceLock::new(),
         }
+    }
+
+    /// Where layers above change the lines each layer of a stack adds.
+    pub fn later(&self) -> &later::Later {
+        self.later.get_or_init(|| later::Later::find(self))
     }
 
     /// A hash of everything the diff shows: its sections, files, hunks and

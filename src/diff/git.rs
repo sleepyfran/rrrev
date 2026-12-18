@@ -9,7 +9,7 @@ use super::jj;
 use super::stack::Stack;
 use super::{
     Diff, DiffLine, DiffSource, FileDiff, FileStatus, Hunk, LineKind, Point, Revision, Sources,
-    Span,
+    Span, UNCOMMITTED,
 };
 
 /// Which two snapshots of the repository to compare.
@@ -605,33 +605,39 @@ impl DiffSource for GitSource {
                 layer.base,
                 layer.branch
             );
-            let base = self.merge_base(&layer.base, &layer.branch)?;
-            // The checked-out layer includes what isn't committed yet, so the
-            // review covers everything the stack will carry.
-            let diff = if current.as_deref() == Some(layer.branch.as_str())
-                && self.has_uncommitted_changes()?
-            {
-                rationale += " Includes uncommitted changes.";
-                spans.push(Span {
-                    old: point(Some(&base)),
-                    new: Point::Disk,
-                });
-                let mut diff = self.workdir_diff(Some(&base))?;
-                diff.find_similar(None)?;
-                diff
-            } else {
-                spans.push(Span {
-                    old: point(Some(&base)),
-                    new: point(Some(&self.tree(&layer.branch)?)),
-                });
-                self.merge_base_diff(&layer.base, &layer.branch, &mut DiffOptions::new())?
-            };
             if layer.needs_rebase {
                 rationale += " Needs a rebase onto the layer below.";
             }
+            let base = self.merge_base(&layer.base, &layer.branch)?;
+            let tip = self.tree(&layer.branch)?;
+            spans.push(Span {
+                old: point(Some(&base)),
+                new: point(Some(&tip)),
+            });
+            let diff = self.merge_base_diff(&layer.base, &layer.branch, &mut DiffOptions::new())?;
             let (files, sources) = read_files(&self.repo, &diff)?;
             all_sources.extend(sources);
             parts.push((layer.title(), rationale, files));
+            // What isn't committed yet goes on top of the checked-out layer
+            // as a group of its own, so a fix made after a review comment
+            // can be read apart from what the layer already had.
+            if current.as_deref() == Some(layer.branch.as_str())
+                && self.has_uncommitted_changes()?
+            {
+                spans.push(Span {
+                    old: point(Some(&tip)),
+                    new: Point::Disk,
+                });
+                let mut diff = self.workdir_diff(Some(&tip))?;
+                diff.find_similar(None)?;
+                let (files, sources) = read_files(&self.repo, &diff)?;
+                all_sources.extend(sources);
+                parts.push((
+                    UNCOMMITTED.to_string(),
+                    format!("What isn't committed yet, on top of {}.", layer.branch),
+                    files,
+                ));
+            }
         }
         Ok(Diff::sectioned(parts)
             .with_spans(spans)
@@ -1663,18 +1669,23 @@ mod tests {
         assert_eq!(base.files["a.txt"], "one\ntwo\n");
         assert!(head.all.contains("b.txt"));
 
-        // Uncommitted work lands in the checked-out layer.
+        // Uncommitted work is a group of its own on top of the checked-out
+        // layer, starting where that layer's commit ends.
         repo.set_head("refs/heads/second").unwrap();
         fs::write(dir.path().join("c.txt"), "c\n").unwrap();
         let diff = source.load().unwrap();
         let paths: Vec<_> = diff.files.iter().map(|f| f.path()).collect();
         assert_eq!(paths, ["a.txt", "a.txt", "b.txt", "c.txt"]);
-        assert_eq!(
-            diff.sections[1].rationale,
-            "Layer 2 of 2: first → second. Includes uncommitted changes."
+        assert_eq!(diff.sections.len(), 3);
+        assert_eq!(diff.sections[1].files, 1..3);
+        assert_eq!(diff.sections[2].title, UNCOMMITTED);
+        assert_eq!(diff.sections[2].files, 3..4);
+        let (layer, uncommitted) = (
+            diff.sections[1].span.as_ref().unwrap(),
+            diff.sections[2].span.as_ref().unwrap(),
         );
-        assert!(!diff.sections[0].rationale.contains("uncommitted"));
-        assert_eq!(diff.sections[1].span.as_ref().unwrap().new, Point::Disk);
+        assert_eq!(uncommitted.old, layer.new);
+        assert_eq!(uncommitted.new, Point::Disk);
     }
 
     /// Lines added across the whole diff, in order.

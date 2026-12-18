@@ -308,10 +308,17 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Stacks (rrrev stack)",
         entries: &[
-            ("gs", "the stack: each layer against the one below"),
+            (
+                "gs",
+                "the stack: each layer against the one below, and what isn't committed yet as a group of its own on top",
+            ),
             (
                 "]s / [s",
                 "next / previous layer, in the stack or the files (counts work: 2]s)",
+            ),
+            (
+                "gu",
+                "go to where a layer above changes the line under the cursor (or anything in its hunk); again to go further up, C-o to come back. ↑ marks those lines and hunks, and comments on them say they may be addressed",
             ),
         ],
     },

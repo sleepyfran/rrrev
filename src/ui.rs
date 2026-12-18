@@ -295,14 +295,17 @@ fn render_comments_menu(frame: &mut Frame, area: Rect, app: &App) -> Rect {
             let selected = i == menu.selected;
             let armed = menu.armed == Some(comment.id);
             let outdated = app.is_outdated(comment);
+            let addressed = !outdated && app.comment_changed_later(comment).is_some();
             let mut text = comment.text.lines().next().unwrap_or("").to_string();
             if comment.text.lines().nth(1).is_some() {
                 text.push_str(" …");
             }
-            let text = truncate_right(
-                &text,
-                text_width.saturating_sub(if outdated { 11 } else { 0 }),
-            );
+            let tag = match (outdated, addressed) {
+                (true, _) => 11,
+                (false, true) => 18,
+                (false, false) => 0,
+            };
+            let text = truncate_right(&text, text_width.saturating_sub(tag));
             let mut spans = vec![
                 match (armed, selected) {
                     (true, _) => Span::styled(" ✗ ", Style::new().fg(p.red).bold()),
@@ -320,6 +323,8 @@ fn render_comments_menu(frame: &mut Frame, area: Rect, app: &App) -> Rect {
             ];
             if outdated {
                 spans.push(Span::styled(" (outdated)", Style::new().fg(p.muted)));
+            } else if addressed {
+                spans.push(Span::styled(" (maybe addressed)", Style::new().fg(p.blue)));
             }
             let line = Line::from(spans);
             match (armed, selected) {
@@ -1665,6 +1670,15 @@ fn row_line(app: &App, row: Row) -> Line<'static> {
                 spans.push(Span::raw(" "));
                 spans.push(Span::styled(scope, Style::new().bold()));
             }
+            // A layer above changes lines this hunk adds.
+            let later = app.changed_later_in(file, hunk);
+            if !later.is_empty() {
+                spans.push(Span::styled(
+                    format!("  ↑ changed later in {}", later.join(", ")),
+                    Style::new().fg(p.blue).italic(),
+                ));
+                spans.push(Span::raw(" · gu").dim());
+            }
             // Plumbing in a file with more to it: marked on the hunk, and
             // folded to this header until opened.
             if app.diff.is_plumbing(file, hunk) && !app.diff.is_plumbing_file(file) {
@@ -1828,6 +1842,10 @@ fn comment_line(app: &App, id: u64, line: usize) -> Vec<Line<'static>> {
     let mut spans = Vec::new();
     if line == 0 {
         spans.push(Span::raw(app.outdated_label(comment)).italic());
+        spans.push(Span::styled(
+            app.changed_later_label(comment),
+            Style::new().fg(p.blue).italic(),
+        ));
     }
     spans.extend(highlighted(vec![(Style::new().fg(p.yellow), text)], app));
     let lines = hanging(app, gutter, hang, spans);
@@ -1894,12 +1912,18 @@ fn diff_line_in(
         LineKind::NoNewline => Style::new().dim().italic(),
         _ => Style::new(),
     };
+    // A layer above rewrites or takes out this line.
+    let later = if app.is_changed_later(file, hunk, line) {
+        Span::styled("↑", Style::new().fg(p.blue).bold())
+    } else {
+        Span::raw(" ")
+    };
     let gutter = vec![
         marker.clone(),
         Span::styled(no(l.old_no), number_style(l.kind == LineKind::Removed)),
         Span::raw(" "),
         Span::styled(no(l.new_no), number_style(l.kind == LineKind::Added)),
-        Span::raw(" "),
+        later,
         bar.clone(),
         Span::raw(" "),
     ];
@@ -3129,6 +3153,38 @@ mod tests {
 
         app.update(Action::CopyForAgent);
         assert!(screen(&mut app).contains("Copied the comment. Dismiss it now?"));
+    }
+
+    #[test]
+    fn marks_what_a_layer_above_changes() {
+        use crate::app::Action;
+        use crate::app::test_support::{comment, stacked_fix_app};
+        use crate::theme::Theme;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = stacked_fix_app();
+        app.update(Action::Down(6));
+        comment(&mut app, "use 3");
+        let mut highlighter =
+            Highlighter::new(Theme::terminal(), crate::appearance::Appearance::Dark);
+        let mut anim = Animator::new(false);
+        let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &mut app, &mut highlighter, &mut anim, ""))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect();
+        let row = |text: &str| rows.iter().find(|r| r.contains(text)).unwrap().clone();
+        assert!(row("@@ -0,0 +1,4 @@").contains("↑ changed later in Not committed yet"));
+        assert!(row("    2").contains("↑▌"));
+        assert!(!row("    1").contains("↑"));
+        assert!(row("use 3").contains("(maybe addressed in Not committed yet)"));
     }
 
     #[test]

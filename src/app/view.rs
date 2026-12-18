@@ -640,6 +640,7 @@ impl App {
                 };
                 let label = if line == 0 {
                     self.outdated_label(comment).chars().count()
+                        + self.changed_later_label(comment).chars().count()
                 } else {
                     0
                 };

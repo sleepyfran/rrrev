@@ -76,6 +76,12 @@
 
 - [ ] Have the app hand comments to an AI agent itself (a new `CommentSink` in `src/export.rs`). Left out so the harness and session stay yours: `Y` copies a brief to paste into one, and `rrrev --export md | claude -p "apply these review comments"` pipes them.
 - [x] jj stacks (`rrrev jj`), read through git in a colocated workspace.
+- [x] In `rrrev stack`, what isn't committed yet is a group of its own ("Not committed yet") on top of the checked-out layer, instead of being mixed into that layer.
+- [x] In a stack, a hunk whose added lines a layer above rewrites, takes out or puts new lines between says `↑ changed later in …` on its header, and each rewritten line gets a `↑` in the gutter. `gu` goes to that change (again to go further up) and `C-o` comes back. Works for `rrrev stack` and `rrrev jj`.
+- [x] A comment on lines a layer above changes shows `(maybe addressed in …)`, in the diff and in `:comments`, and `Y` and `--export` say so too.
+- [ ] `:comments` can't hide the comments marked maybe addressed.
+- [ ] A layer that needs a rebase doesn't start where the one below ends, so lines aren't followed past it and nothing below it gets a `↑`.
+- [ ] When several layers above change the same hunk, `gu` from its header goes to the nearest one only. The others are reached with `gu` on the lines they change, but new lines put in between by a layer that isn't the nearest can't be reached.
 - [ ] jj workspaces that aren't colocated (the ones `jj workspace add` makes): no `.git` to read through.
 - [x] `I` for a jj stack: the change sets made to each layer since rrrev first saw it, from the evolog; `:reset-original` to start over.
 - [x] `I` lists the latest change set first, each titled with when it was made; `o` switches to layer by layer. `O` asks before it starts over from the stack as it is.

@@ -77,6 +77,7 @@ impl KeyHandler {
             (Some('g'), KeyCode::Char('h')) => Action::Hover,
             (Some('g'), KeyCode::Char('w')) => Action::OpenWalkthrough,
             (Some('g'), KeyCode::Char('a')) => Action::OpenArch,
+            (Some('g'), KeyCode::Char('u')) => Action::GoLater,
             (Some(']'), KeyCode::Char('s')) => Action::NextLayer(n),
             (Some('['), KeyCode::Char('s')) => Action::PrevLayer(n),
             (Some(']'), KeyCode::Char('c')) => Action::NextHunk(n),
@@ -343,6 +344,7 @@ mod tests {
         assert_eq!(press(&mut h, "gf"), Some(Action::ShowView(View::Files)));
         assert_eq!(press(&mut h, "gc"), Some(Action::ListComments));
         assert_eq!(press(&mut h, "ga"), Some(Action::OpenArch));
+        assert_eq!(press(&mut h, "gu"), Some(Action::GoLater));
         assert_eq!(press(&mut h, "2]s"), Some(Action::NextLayer(2)));
         assert_eq!(press(&mut h, "[s"), Some(Action::PrevLayer(1)));
         assert_eq!(press(&mut h, "p"), None);

@@ -214,3 +214,78 @@ pub fn flowing_app_by_layer() -> App {
     app.finish_arch(job, Ok(Some(views)));
     app
 }
+
+fn diff_line(kind: LineKind, old_no: Option<u32>, new_no: Option<u32>, text: &str) -> DiffLine {
+    DiffLine {
+        kind,
+        old_no,
+        new_no,
+        content: text.into(),
+    }
+}
+
+fn one_hunk(path: &str, old: (u32, u32), new: (u32, u32), lines: Vec<DiffLine>) -> FileDiff {
+    FileDiff {
+        old_path: Some(path.into()),
+        new_path: Some(path.into()),
+        status: FileStatus::Modified,
+        is_binary: false,
+        hunks: vec![Hunk {
+            id: Default::default(),
+            header: format!("@@ -{},{} +{},{} @@", old.0, old.1, new.0, new.1),
+            old_start: old.0,
+            old_lines: old.1,
+            new_start: new.0,
+            new_lines: new.1,
+            lines,
+        }],
+    }
+}
+
+/// A layer adding `fn f` to a.rs, then what isn't committed yet
+/// changing its second line.
+/// Layer rows: 0-1 group, 2 file, 3 hunk, 4-7 lines.
+/// On top: 0-1 group, 2 file, 3 hunk, 4 `1`, 5 `-2`, 6 `+3`, 7 `}`.
+pub fn stacked_fix_app() -> App {
+    use crate::diff::{Point, Span};
+    use LineKind::{Added as A, Context as C, Removed as R};
+    let layer = one_hunk(
+        "a.rs",
+        (0, 0),
+        (1, 4),
+        vec![
+            diff_line(A, None, Some(1), "fn f() {"),
+            diff_line(A, None, Some(2), "    1"),
+            diff_line(A, None, Some(3), "    2"),
+            diff_line(A, None, Some(4), "}"),
+        ],
+    );
+    let fix = one_hunk(
+        "a.rs",
+        (2, 3),
+        (2, 3),
+        vec![
+            diff_line(C, Some(2), Some(2), "    1"),
+            diff_line(R, Some(3), None, "    2"),
+            diff_line(A, None, Some(3), "    3"),
+            diff_line(C, Some(4), Some(4), "}"),
+        ],
+    );
+    let diff = Diff::sectioned(vec![
+        ("#1 layer".into(), "Layer 1 of 1.".into(), vec![layer]),
+        ("Not committed yet".into(), "On top.".into(), vec![fix]),
+    ])
+    .with_spans(vec![
+        Span {
+            old: Point::Tree(Some("t0".into())),
+            new: Point::Tree(Some("t1".into())),
+        },
+        Span {
+            old: Point::Tree(Some("t1".into())),
+            new: Point::Disk,
+        },
+    ]);
+    let mut app = App::new(String::new(), diff, ReviewState::default());
+    app.set_viewport(80, 40);
+    app
+}

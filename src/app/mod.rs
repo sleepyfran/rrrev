@@ -14,6 +14,7 @@ mod file_finder;
 mod file_view;
 mod goto;
 mod grammars;
+mod later;
 mod layers;
 mod lookup;
 mod marks;
@@ -516,6 +517,7 @@ impl App {
             Action::References => self.references(),
             Action::Hover => self.hover(),
             Action::JumpBack => self.jump_back(),
+            Action::GoLater => self.go_later(),
             Action::Cancel => {
                 if self.focus == Focus::Sidebar {
                     self.focus = Focus::Diff;

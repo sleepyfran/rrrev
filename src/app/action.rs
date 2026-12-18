@@ -138,6 +138,9 @@ pub enum Action {
     Hover,
     /// `C-o`: back to where the cursor jumped from.
     JumpBack,
+    /// `gu`: in a stack, to where a layer above changes the lines under
+    /// the cursor.
+    GoLater,
     Cancel,
     Quit,
 }

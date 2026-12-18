@@ -50,6 +50,10 @@ pub struct ExportedComment {
     pub text: String,
     /// The hunk it was written on is no longer in the diff.
     pub outdated: bool,
+    /// In a stack, the layer above (or what isn't committed yet) that
+    /// changes the lines it's on, so it may be addressed there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_later: Option<String>,
 }
 
 impl ExportedComment {
@@ -88,6 +92,10 @@ pub fn collect(title: &str, diff: &Diff, review: &ReviewState) -> Export {
             code: c.code.clone(),
             text: c.text.clone(),
             outdated: !live(c),
+            changed_later: diff
+                .changed_later(&c.hunk, c.start, c.end)
+                .and_then(|t| diff.sections.get(t.section))
+                .map(|s| s.title.clone()),
         })
         .collect();
     comments.sort_by_key(|c| (c.path.clone(), c.new_lines.or(c.old_lines)));
@@ -110,10 +118,10 @@ pub fn agent_brief(export: &Export) -> String {
         out += &format!("\nOverall: {}\n", verdict.message.trim());
     }
     for comment in &export.comments {
-        let outdated = if comment.outdated {
-            " (on code that has since changed)"
-        } else {
-            ""
+        let outdated = match (&comment.changed_later, comment.outdated) {
+            (_, true) => " (on code that has since changed)".to_string(),
+            (Some(title), false) => format!(" (may already be addressed in {title})"),
+            (None, false) => String::new(),
         };
         let mut lines = comment.text.trim().lines();
         out += &format!(
@@ -159,7 +167,11 @@ fn markdown(export: &Export) -> String {
         };
     }
     for comment in &export.comments {
-        let outdated = if comment.outdated { " (outdated)" } else { "" };
+        let outdated = match (&comment.changed_later, comment.outdated) {
+            (_, true) => " (outdated)".to_string(),
+            (Some(title), false) => format!(" (maybe addressed in {title})"),
+            (None, false) => String::new(),
+        };
         out += &format!("\n## {}{outdated}\n\n", comment.location());
         out += &format!("{}\n{}\n", fenced_diff(&comment.code), comment.text.trim());
     }
@@ -224,6 +236,7 @@ mod tests {
             code: code.iter().map(|s| s.to_string()).collect(),
             text: text.into(),
             outdated: false,
+            changed_later: None,
         }
     }
 
