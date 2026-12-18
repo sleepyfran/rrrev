@@ -197,6 +197,9 @@ pub struct App {
     /// Per file, its place in the order the change reads in, once the
     /// architecture is read; empty before.
     flow: Vec<Option<FileFlow>>,
+    /// The architecture reads the files are in reading order for: a stack
+    /// layer, or `None` for the whole review.
+    flowed: std::collections::HashSet<Option<usize>>,
     /// Whether the files list is grouped by layer (`L`).
     pub by_layer: bool,
     /// The "really quit?" question, while it waits for an answer.
@@ -281,6 +284,7 @@ impl App {
             arch_config: None,
             layer_groups: None,
             flow: Vec::new(),
+            flowed: Default::default(),
             by_layer: false,
             confirm_quit: false,
             pull_request: None,
@@ -319,6 +323,14 @@ impl App {
     }
 
     pub fn update(&mut self, action: Action) {
+        self.dispatch(action);
+        if self.is_stack() {
+            // The cursor may have moved to a layer not read yet.
+            self.want_flow();
+        }
+    }
+
+    fn dispatch(&mut self, action: Action) {
         self.message = None;
         if self.help_scroll.is_some() {
             self.update_help(action);

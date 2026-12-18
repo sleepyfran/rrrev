@@ -46,7 +46,7 @@
 - [x] With `L` on, each layer's files follow the order the change runs in: an entry point (changed code only unchanged code calls) marked ▶, then what it calls, depth first. A call is a file naming a function the review adds or changes in another, so a type-only import or a use of untouched helpers doesn't count, and files that only re-export are looked through. A file the review only takes lines out of is never an entry point.
 - [x] With `L` on, each layer is a tree: a file nothing in that layer leads to (an entry point, or one called from another layer) at the top, and the files it leads to within the layer under it with `├` / `└`.
 - [ ] The trees are one level deep, so it isn't always clear which child calls which.
-- [ ] Order by layer only follows calls in the files list; in a stack, `L` keeps each layer's files in the diff's order.
+- [x] In a stack, `L` puts the files of each group in the same order as the files list (an entry point first, then what it calls), without the ▶ or the tree. Each stack layer is read when the cursor first gets to it, so its order shows a moment after.
 - [ ] `:arch` doesn't mark entry points yet.
 - [ ] Hand-offs the imports can't see (router state, events, DI) don't link entry points; an `entry = [...]` hint in `.rrrev/arch.toml` could cover them.
 - [ ] Ask the language server to confirm an entry point's caller; today calls are found by name.

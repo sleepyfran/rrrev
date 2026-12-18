@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use super::layers::group_files;
+use super::layers::{FileFlow, group_files, sort_by_flow};
 use super::{App, Row, View};
 use crate::arch::Project;
 use crate::diff::{Diff, HunkId};
@@ -31,12 +31,17 @@ pub struct StackPlace {
 
 /// The stack view's pages, layer by layer: each layer as a single page of
 /// its hunks, or with `split` as one page per layer of `.rrrev/arch.toml`
-/// its files are in. Layers with nothing to review are left out.
-pub(super) fn stack_pages(diff: &Diff, split: Option<&Project>) -> Vec<StackPage> {
+/// its files are in, with their files in the order the change reads in
+/// where that's known. Layers with nothing to review are left out.
+pub(super) fn stack_pages(
+    diff: &Diff,
+    split: Option<&Project>,
+    flow: &[Option<FileFlow>],
+) -> Vec<StackPage> {
     let mut pages = Vec::new();
     for (layer, section) in diff.sections.iter().enumerate() {
         let groups = split
-            .map(|project| split_section(diff, section.files.clone(), project))
+            .map(|project| split_section(diff, section.files.clone(), project, flow))
             .unwrap_or_default();
         if groups.is_empty() {
             let hunks = hunks_of(diff, section.files.clone());
@@ -78,15 +83,19 @@ fn hunks_of(diff: &Diff, files: impl IntoIterator<Item = usize>) -> Vec<(usize, 
 }
 
 /// The hunks of `files` grouped by the layer of `project` they're in, as
-/// `(title, hunks)`.
+/// `(title, hunks)`, each layer's files in the order of `flow`.
 fn split_section(
     diff: &Diff,
     files: Range<usize>,
     project: &Project,
+    flow: &[Option<FileFlow>],
 ) -> Vec<(String, Vec<(usize, usize)>)> {
     group_files(files.map(|f| (f, diff.files[f].path())), project)
         .into_iter()
-        .map(|group| (group.title, hunks_of(diff, group.files.iter().copied())))
+        .map(|mut group| {
+            sort_by_flow(&mut group.files, flow);
+            (group.title, hunks_of(diff, group.files.iter().copied()))
+        })
         .filter(|(_, hunks)| !hunks.is_empty())
         .collect()
 }
@@ -156,7 +165,17 @@ impl App {
     /// Rebuilds the stack's pages; a plain diff has none.
     pub(super) fn place_stack(&mut self) {
         if self.is_stack() {
-            self.stack = stack_pages(&self.diff, self.stack_split());
+            self.stack = stack_pages(&self.diff, self.stack_split(), &self.flow);
+        }
+    }
+
+    /// Rebuilds the stack's pages after the files' order changed, keeping
+    /// the cursor where it was; nothing happens when the pages come out the
+    /// same.
+    pub(super) fn replace_stack(&mut self) {
+        let pages = stack_pages(&self.diff, self.stack_split(), &self.flow);
+        if pages != self.stack {
+            self.reland(|app| app.stack = pages);
         }
     }
 

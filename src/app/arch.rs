@@ -273,7 +273,7 @@ impl App {
     /// The layer the view is about: the one the cursor is in, unless it
     /// was asked for the whole stack or the section isn't a layer that can
     /// be read on its own, like a change set.
-    fn arch_scope(&self) -> Option<usize> {
+    pub(super) fn arch_scope(&self) -> Option<usize> {
         if self.arch.whole {
             return None;
         }
