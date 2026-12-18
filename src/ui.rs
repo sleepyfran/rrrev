@@ -398,7 +398,7 @@ fn render_references(frame: &mut Frame, area: Rect, app: &App) -> Rect {
                 ),
                 marker,
                 Span::styled(
-                    format!("{:<place_width$}  ", truncate_right(place, place_width)),
+                    format!("{:<place_width$}  ", truncate_left(place, place_width)),
                     Style::new().fg(p.cyan),
                 ),
                 Span::raw(truncate_right(reference.code(), code_width)),
