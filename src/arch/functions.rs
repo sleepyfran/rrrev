@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::lex::{self, Syntax, Token};
-use super::{ModuleStatus, csharp, ecma, fsharp, go, jvm, lua, python, rust, swift};
+use super::{ModuleStatus, csharp, ecma, fsharp, go, jvm, lua, python, ruby, rust, swift};
 
 /// A function the review adds, removes or changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +130,7 @@ pub(super) fn definitions(lang: &str, text: &str) -> Vec<Def> {
         "go" => go::definitions(text),
         "java" | "kotlin" => jvm::definitions(text, lang == "kotlin"),
         "csharp" => csharp::definitions(text),
+        "ruby" => ruby::definitions(text),
         _ => Vec::new(),
     }
 }
@@ -203,6 +204,9 @@ pub(super) fn idents(lang: &str, text: &str) -> BTreeSet<String> {
     if lang == "csharp" {
         // It blanks its own strings.
         return csharp::idents(text);
+    }
+    if lang == "ruby" {
+        return ruby::idents(text);
     }
     let Some(syntax) = syntax(lang) else {
         return BTreeSet::new();

@@ -16,6 +16,7 @@ mod lex;
 mod lua;
 mod python;
 pub mod report;
+mod ruby;
 mod rust;
 mod swift;
 
@@ -55,6 +56,7 @@ fn language(path: &str) -> Option<&'static str> {
         ("java", jvm::JAVA),
         ("kotlin", jvm::KOTLIN),
         ("csharp", csharp::EXTENSIONS),
+        ("ruby", ruby::EXTENSIONS),
     ]
     .into_iter()
     .find(|(_, exts)| exts.contains(&ext))
@@ -91,6 +93,7 @@ impl Graph {
                 "go" => go::uses(&files, &snapshot.all),
                 "jvm" => jvm::uses(&files),
                 "csharp" => csharp::uses(&files, &snapshot.all),
+                "ruby" => ruby::uses(&files, &snapshot.all),
                 _ => BTreeSet::new(),
             });
         }
