@@ -9,6 +9,7 @@ mod fsharp;
 pub mod functions;
 pub mod glob;
 mod go;
+mod jvm;
 pub mod layout;
 mod lex;
 mod lua;
@@ -50,6 +51,8 @@ fn language(path: &str) -> Option<&'static str> {
         ("swift", swift::EXTENSIONS),
         ("lua", lua::EXTENSIONS),
         ("go", go::EXTENSIONS),
+        ("java", jvm::JAVA),
+        ("kotlin", jvm::KOTLIN),
     ]
     .into_iter()
     .find(|(_, exts)| exts.contains(&ext))
@@ -66,6 +69,11 @@ impl Graph {
         let mut by_language: HashMap<&str, BTreeMap<&str, &str>> = HashMap::new();
         for (path, text) in &snapshot.files {
             if let (Some(lang), true) = (language(path), modules.contains_key(path)) {
+                // They use each other, so they're read together.
+                let lang = match lang {
+                    "java" | "kotlin" => "jvm",
+                    _ => lang,
+                };
                 by_language.entry(lang).or_default().insert(path, text);
             }
         }
@@ -79,6 +87,7 @@ impl Graph {
                 "swift" => swift::uses(&files),
                 "lua" => lua::uses(&files, &snapshot.all),
                 "go" => go::uses(&files, &snapshot.all),
+                "jvm" => jvm::uses(&files),
                 _ => BTreeSet::new(),
             });
         }

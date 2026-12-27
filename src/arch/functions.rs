@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::lex::{self, Syntax, Token};
-use super::{ModuleStatus, ecma, fsharp, go, lua, python, rust, swift};
+use super::{ModuleStatus, ecma, fsharp, go, jvm, lua, python, rust, swift};
 
 /// A function the review adds, removes or changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +128,7 @@ pub(super) fn definitions(lang: &str, text: &str) -> Vec<Def> {
         "swift" => swift_defs(text),
         "lua" => lua::definitions(text),
         "go" => go::definitions(text),
+        "java" | "kotlin" => jvm::definitions(text, lang == "kotlin"),
         _ => Vec::new(),
     }
 }
@@ -195,6 +196,9 @@ pub(super) fn compare(lang: &str, before: Option<&str>, after: Option<&str>) -> 
 
 /// Every name `text` mentions in code, for finding who calls what.
 pub(super) fn idents(lang: &str, text: &str) -> BTreeSet<String> {
+    if matches!(lang, "java" | "kotlin") {
+        return jvm::idents(text, lang == "kotlin");
+    }
     let Some(syntax) = syntax(lang) else {
         return BTreeSet::new();
     };
