@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::lex::{self, Syntax, Token};
-use super::{ModuleStatus, csharp, ecma, fsharp, go, jvm, lua, python, ruby, rust, swift};
+use super::{ModuleStatus, c, csharp, ecma, fsharp, go, jvm, lua, python, ruby, rust, swift};
 
 /// A function the review adds, removes or changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +113,7 @@ fn syntax(lang: &str) -> Option<&'static Syntax> {
         "swift" => &swift::SYNTAX,
         "lua" => &lua::SYNTAX,
         "go" => &go::SYNTAX,
+        "c" => &c::SYNTAX,
         _ => return None,
     })
 }
@@ -131,6 +132,7 @@ pub(super) fn definitions(lang: &str, text: &str) -> Vec<Def> {
         "java" | "kotlin" => jvm::definitions(text, lang == "kotlin"),
         "csharp" => csharp::definitions(text),
         "ruby" => ruby::definitions(text),
+        "c" => c::definitions(text),
         _ => Vec::new(),
     }
 }

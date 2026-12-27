@@ -2,6 +2,7 @@
 //! layers its `.rrrev/arch.toml` sets, which ones use which, and how that
 //! changed between the two ends of the review.
 
+mod c;
 pub mod config;
 mod csharp;
 mod ecma;
@@ -57,6 +58,7 @@ fn language(path: &str) -> Option<&'static str> {
         ("kotlin", jvm::KOTLIN),
         ("csharp", csharp::EXTENSIONS),
         ("ruby", ruby::EXTENSIONS),
+        ("c", c::EXTENSIONS),
     ]
     .into_iter()
     .find(|(_, exts)| exts.contains(&ext))
@@ -94,6 +96,7 @@ impl Graph {
                 "jvm" => jvm::uses(&files),
                 "csharp" => csharp::uses(&files, &snapshot.all),
                 "ruby" => ruby::uses(&files, &snapshot.all),
+                "c" => c::uses(&files, &snapshot.all),
                 _ => BTreeSet::new(),
             });
         }
