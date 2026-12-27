@@ -3,6 +3,7 @@
 //! changed between the two ends of the review.
 
 pub mod config;
+mod csharp;
 mod ecma;
 pub mod flow;
 mod fsharp;
@@ -53,6 +54,7 @@ fn language(path: &str) -> Option<&'static str> {
         ("go", go::EXTENSIONS),
         ("java", jvm::JAVA),
         ("kotlin", jvm::KOTLIN),
+        ("csharp", csharp::EXTENSIONS),
     ]
     .into_iter()
     .find(|(_, exts)| exts.contains(&ext))
@@ -88,6 +90,7 @@ impl Graph {
                 "lua" => lua::uses(&files, &snapshot.all),
                 "go" => go::uses(&files, &snapshot.all),
                 "jvm" => jvm::uses(&files),
+                "csharp" => csharp::uses(&files, &snapshot.all),
                 _ => BTreeSet::new(),
             });
         }
