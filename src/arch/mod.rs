@@ -10,6 +10,7 @@ pub mod functions;
 pub mod glob;
 pub mod layout;
 mod lex;
+mod lua;
 mod python;
 pub mod report;
 mod rust;
@@ -46,6 +47,7 @@ fn language(path: &str) -> Option<&'static str> {
         ("ecma", ecma::EXTENSIONS),
         ("python", python::EXTENSIONS),
         ("swift", swift::EXTENSIONS),
+        ("lua", lua::EXTENSIONS),
     ]
     .into_iter()
     .find(|(_, exts)| exts.contains(&ext))
@@ -73,6 +75,7 @@ impl Graph {
                 "ecma" => ecma::uses(&files, &config.aliases, &snapshot.all),
                 "python" => python::uses(&files, &snapshot.all),
                 "swift" => swift::uses(&files),
+                "lua" => lua::uses(&files, &snapshot.all),
                 _ => BTreeSet::new(),
             });
         }

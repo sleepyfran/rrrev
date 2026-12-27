@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::lex::{self, Syntax, Token};
-use super::{ModuleStatus, ecma, fsharp, python, rust, swift};
+use super::{ModuleStatus, ecma, fsharp, lua, python, rust, swift};
 
 /// A function the review adds, removes or changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +111,7 @@ fn syntax(lang: &str) -> Option<&'static Syntax> {
         "python" => &python::SYNTAX,
         "fsharp" => &fsharp::SYNTAX,
         "swift" => &swift::SYNTAX,
+        "lua" => &lua::SYNTAX,
         _ => return None,
     })
 }
@@ -124,6 +125,7 @@ pub(super) fn definitions(lang: &str, text: &str) -> Vec<Def> {
         "python" => python_defs(text),
         "fsharp" => fsharp_defs(text),
         "swift" => swift_defs(text),
+        "lua" => lua::definitions(text),
         _ => Vec::new(),
     }
 }
@@ -205,17 +207,17 @@ pub(super) fn idents(lang: &str, text: &str) -> BTreeSet<String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Ident,
     Punct(char),
 }
 
 /// A token, with where it is in the code.
 #[derive(Debug, Clone, Copy)]
-struct Tok {
-    start: usize,
-    end: usize,
-    kind: Kind,
+pub(super) struct Tok {
+    pub start: usize,
+    pub end: usize,
+    pub kind: Kind,
 }
 
 /// Splits code (stripped of comments and strings) into identifiers and
@@ -252,13 +254,13 @@ fn scan(code: &str) -> Vec<Tok> {
 }
 
 /// Code and its tokens, with the questions every language asks of them.
-struct Code<'a> {
-    code: &'a str,
-    toks: Vec<Tok>,
+pub(super) struct Code<'a> {
+    pub code: &'a str,
+    pub toks: Vec<Tok>,
 }
 
 impl<'a> Code<'a> {
-    fn new(code: &'a str) -> Self {
+    pub fn new(code: &'a str) -> Self {
         Code {
             code,
             toks: scan(code),
@@ -267,7 +269,7 @@ impl<'a> Code<'a> {
 
     /// Where `name` first is as an identifier from token `from`: a
     /// definition's name, after its keywords.
-    fn find(&self, from: usize, name: &str) -> usize {
+    pub fn find(&self, from: usize, name: &str) -> usize {
         (from..self.toks.len())
             .find(|&i| self.ident(i) == Some(name))
             .map_or(self.toks.get(from).map_or(0, |t| t.start), |i| {
@@ -275,23 +277,23 @@ impl<'a> Code<'a> {
             })
     }
 
-    fn ident(&self, i: usize) -> Option<&'a str> {
+    pub fn ident(&self, i: usize) -> Option<&'a str> {
         let t = self.toks.get(i)?;
         (t.kind == Kind::Ident).then(|| &self.code[t.start..t.end])
     }
 
-    fn is(&self, i: usize, c: char) -> bool {
+    pub fn is(&self, i: usize, c: char) -> bool {
         self.toks.get(i).is_some_and(|t| t.kind == Kind::Punct(c))
     }
 
     /// Whether `i` and `i + 1` are `a` and `b` with nothing between them,
     /// like `->`.
-    fn pair(&self, i: usize, a: char, b: char) -> bool {
+    pub fn pair(&self, i: usize, a: char, b: char) -> bool {
         self.is(i, a) && self.is(i + 1, b) && self.toks[i].end == self.toks[i + 1].start
     }
 
     /// The token that closes the bracket opening at `i`.
-    fn matching(&self, i: usize) -> Option<usize> {
+    pub fn matching(&self, i: usize) -> Option<usize> {
         let open = match self.toks.get(i)?.kind {
             Kind::Punct(c) => c,
             Kind::Ident => return None,
@@ -325,7 +327,7 @@ impl<'a> Code<'a> {
     }
 
     /// The text between two tokens, on one line with single spaces.
-    fn between(&self, from: usize, to: usize) -> String {
+    pub fn between(&self, from: usize, to: usize) -> String {
         let start = self.toks[from].end;
         let end = self.toks.get(to).map_or(self.code.len(), |t| t.start);
         tidy(self.code.get(start..end).unwrap_or(""))
@@ -333,7 +335,7 @@ impl<'a> Code<'a> {
 
     /// From `i`, the first token at bracket depth 0 that `stop` accepts.
     /// Angles count as brackets when `angles`.
-    fn until(
+    pub fn until(
         &self,
         mut i: usize,
         angles: bool,
@@ -789,7 +791,7 @@ fn ecma_def(
 
 /// The tokens that start a statement in an indented language: the first
 /// on their line, outside brackets, with their indentation.
-fn statements(c: &Code) -> Vec<(usize, usize)> {
+pub(super) fn statements(c: &Code) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut last_line = usize::MAX;
@@ -814,7 +816,7 @@ fn statements(c: &Code) -> Vec<(usize, usize)> {
 
 /// Where the block of the statement at `s` ends: at the next statement no
 /// deeper than it, as a byte offset.
-fn block_end(c: &Code, stmts: &[(usize, usize)], s: usize) -> usize {
+pub(super) fn block_end(c: &Code, stmts: &[(usize, usize)], s: usize) -> usize {
     let indent = stmts[s].1;
     stmts[s + 1..]
         .iter()
