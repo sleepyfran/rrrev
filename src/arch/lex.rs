@@ -20,6 +20,9 @@ pub struct Syntax {
     /// Whether a one-character-quoted string can run over several lines,
     /// as in Rust and F#. Where it can't, an unclosed one ends with its line.
     pub multiline_strings: bool,
+    /// Swift's strings, `"…"`, `"""…"""` and `#"…"#`, where the code in
+    /// `\(…)` is still code.
+    pub swift_strings: bool,
 }
 
 /// `text` with comments, and strings unless `keep_strings`, turned into
@@ -59,6 +62,13 @@ pub fn strip(text: &str, syntax: &Syntax, keep_strings: bool) -> String {
             } else {
                 blank(&mut out, &rest[..end]);
             }
+            i += end;
+            continue;
+        }
+        if syntax.swift_strings
+            && let Some((end, code)) = swift_string(rest)
+        {
+            out.extend_from_slice(if keep_strings { &rest[..end] } else { &code });
             i += end;
             continue;
         }
@@ -164,6 +174,68 @@ fn raw_string_end(text: &[u8]) -> Option<usize> {
     Some(skipped + hashes + 1 + end)
 }
 
+/// The Swift string at the start of `text`: its length, and its bytes with
+/// everything blanked but the code in its interpolations.
+fn swift_string(text: &[u8]) -> Option<(usize, Vec<u8>)> {
+    let hashes = text.iter().take_while(|&&b| b == b'#').count();
+    let quotes: &[u8] = if text[hashes..].starts_with(b"\"\"\"") {
+        b"\"\"\""
+    } else if text[hashes..].starts_with(b"\"") {
+        b"\""
+    } else {
+        return None;
+    };
+    let marks = vec![b'#'; hashes];
+    let close = [quotes, &marks].concat();
+    let escape = [b"\\", marks.as_slice()].concat();
+    let blank = |b: u8| if b == b'\n' { b'\n' } else { b' ' };
+    let mut i = hashes + quotes.len();
+    let mut out = vec![b' '; i];
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with(&close) {
+            out.resize(out.len() + close.len(), b' ');
+            return Some((i + close.len(), out));
+        }
+        if !rest.starts_with(&escape) {
+            if rest[0] == b'\n' && quotes.len() == 1 {
+                // An unclosed one-line string ends with its line.
+                break;
+            }
+            out.push(blank(rest[0]));
+            i += 1;
+            continue;
+        }
+        // Past the escape and the character it's for.
+        let after = (i + escape.len() + 1).min(text.len());
+        out.extend(text[i..after].iter().map(|&b| blank(b)));
+        let interpolates = text.get(i + escape.len()) == Some(&b'(');
+        i = after;
+        if !interpolates {
+            continue;
+        }
+        let mut depth = 1;
+        while i < text.len() {
+            if let Some((end, code)) = swift_string(&text[i..]) {
+                out.extend(code);
+                i += end;
+                continue;
+            }
+            match text[i] {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            out.push(if depth == 0 { b' ' } else { text[i] });
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    Some((i, out))
+}
+
 pub fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
 }
@@ -230,6 +302,7 @@ mod tests {
         char_literals: true,
         raw_strings: true,
         multiline_strings: true,
+        swift_strings: false,
     };
 
     #[test]
@@ -254,6 +327,21 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_code_in_swift_strings() {
+        let blanked = |code: &str| {
+            let stripped = strip(code, &crate::arch::swift::SYNTAX, false);
+            assert_eq!(stripped.len(), code.len(), "{code}");
+            stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(blanked(r#"a("x \(b.c("y", d)) z") e"#), "a( b.c( , d) ) e");
+        assert_eq!(blanked("\"\"\"\nsay \"hi\" {\n\"\"\" a"), "a");
+        assert_eq!(blanked("#\"a \\\" \\(no) \\#(yes)\"# b"), "yes b");
+        assert_eq!(blanked("\"\\\"{\" a // \"\nb"), "a b");
+        assert_eq!(blanked("\"open {\nb"), "b");
+        assert_eq!(blanked("#if os(macOS)"), "#if os(macOS)");
+    }
+
+    #[test]
     fn keeps_strings_when_asked() {
         let syntax = Syntax {
             line_comments: &["//"],
@@ -263,6 +351,7 @@ mod tests {
             char_literals: false,
             raw_strings: false,
             multiline_strings: false,
+            swift_strings: false,
         };
         let code = "import x from './x'; // import y from './y'\n";
         let stripped = strip(code, &syntax, true);

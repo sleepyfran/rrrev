@@ -101,8 +101,8 @@ Rules of the format:
   not for ones you'd like it to hold.
 - `description` is optional and only for people reading the file.
 
-rrrev finds uses between modules by reading imports in F#, Rust, JavaScript/TypeScript and Python.
-Files in other languages still show as boxes but without lines.
+rrrev finds uses between modules by reading imports in F#, Rust, JavaScript/TypeScript and Python,
+and by type names in Swift, where files of a target don't import each other. Files in other languages still show as boxes but without lines.
 
 ### Several apps: views
 

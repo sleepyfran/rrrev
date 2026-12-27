@@ -1,6 +1,7 @@
 //! A small LSP client: one server per command and project, shared by the
 //! languages that name it (TypeScript and TSX, C and C++), started the
-//! first time a file of theirs is opened, from Mason's bin folder only.
+//! first time a file of theirs is opened, from Mason's bin folder (or
+//! `PATH`, for the few that come with a toolchain).
 //! Servers run as child processes with a reader and a writer thread each;
 //! the main loop calls [`Lsp::poll`] to take in what they sent.
 
@@ -66,7 +67,7 @@ impl Lsp {
 
     /// Tells the right server about a file (relative to the working folder),
     /// starting it if it isn't running. Files in languages without a server,
-    /// or whose server isn't in Mason, are left alone.
+    /// or whose server isn't installed, are left alone.
     pub fn open(&mut self, path: &str) {
         let Some(index) = self.server_for(path) else {
             return;
@@ -107,13 +108,10 @@ impl Lsp {
             return Some(index);
         }
         let Some(command) = lsp.find() else {
-            let why = if lsp.command.contains('/') {
-                "isn't there"
-            } else {
-                "isn't in Mason"
-            };
-            self.missing
-                .insert(language.name.clone(), format!("{} {why}", lsp.command));
+            self.missing.insert(
+                language.name.clone(),
+                format!("{} {}", lsp.command, lsp.why_missing()),
+            );
             return None;
         };
         let id = self.servers.len();

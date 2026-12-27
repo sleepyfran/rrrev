@@ -7,6 +7,7 @@ pub mod grammar;
 pub mod manage;
 pub mod query;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -47,6 +48,9 @@ pub struct Lsp {
     /// load all of it again for every package otherwise).
     #[serde(default)]
     pub outermost: bool,
+    /// What the server ships with, e.g. "Xcode", for the ones Mason doesn't
+    /// carry. These are looked up on `PATH` instead of in Mason's folder.
+    pub comes_with: Option<String>,
 }
 
 /// One server or several, in order of preference.
@@ -68,9 +72,13 @@ impl Servers {
 
 impl Lsp {
     /// The server's executable: a full path as given, or the command in
-    /// Mason's bin folder. rrrev never looks on `PATH` and never installs
-    /// servers, so what runs is what Neovim runs.
+    /// Mason's bin folder, so what runs is what Neovim runs. Only servers
+    /// that come with something else are looked up on `PATH`. rrrev never
+    /// installs servers.
     pub fn find(&self) -> Option<PathBuf> {
+        if self.comes_with.is_some() && !self.command.contains('/') {
+            return find_on(&std::env::var_os("PATH")?, &self.command);
+        }
         let path = if self.command.contains('/') {
             PathBuf::from(&self.command)
         } else {
@@ -78,6 +86,26 @@ impl Lsp {
         };
         path.is_file().then_some(path)
     }
+
+    /// Why `find` found nothing, to follow the command's name.
+    pub fn why_missing(&self) -> String {
+        if self.command.contains('/') {
+            "isn't there".to_string()
+        } else if let Some(source) = &self.comes_with {
+            format!("isn't on your PATH; it comes with {source}")
+        } else {
+            "isn't in Mason".to_string()
+        }
+    }
+}
+
+/// `command` in the first folder of `paths` that has it. Relative folders
+/// are skipped: they could run a file from the repository under review.
+fn find_on(paths: &OsStr, command: &str) -> Option<PathBuf> {
+    std::env::split_paths(paths)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(command))
+        .find(|path| path.is_file())
 }
 
 /// `$XDG_DATA_HOME`, by default `~/.local/share`.
@@ -325,6 +353,28 @@ mod tests {
         let commands: Vec<_> = python.lsp.iter().map(|l| l.command.as_str()).collect();
         assert_eq!(commands, ["pyrefly", "pyright-langserver"]);
         assert_eq!(python.lsp[0].args, ["lsp"]);
+    }
+
+    #[test]
+    fn servers_that_come_with_a_toolchain_are_found_on_the_path() {
+        let swift = Registry::builtin().get("swift").unwrap().lsp[0].clone();
+        assert_eq!(
+            swift.why_missing(),
+            "isn't on your PATH; it comes with Xcode or a Swift toolchain"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (empty, bin) = (dir.path().join("empty"), dir.path().join("bin"));
+        fs::create_dir_all(&empty).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let paths = std::env::join_paths([&empty, &bin]).unwrap();
+        assert_eq!(find_on(&paths, "sourcekit-lsp"), None);
+        fs::write(bin.join("sourcekit-lsp"), "").unwrap();
+        assert_eq!(
+            find_on(&paths, "sourcekit-lsp"),
+            Some(bin.join("sourcekit-lsp"))
+        );
+        // Tests run in the crate's folder, so this file is really there.
+        assert_eq!(find_on(OsStr::new("."), "Cargo.toml"), None);
     }
 
     #[test]

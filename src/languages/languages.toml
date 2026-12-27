@@ -9,6 +9,8 @@
 # Mason's bin folder by `lsp.command`. One server runs per command and
 # project root, shared by every language that names it; `lsp.outermost`
 # takes the outermost folder holding a root instead of the nearest.
+# `lsp.comes_with` names what ships a server Mason doesn't carry; that one is
+# looked up on PATH instead.
 
 [[language]]
 name = "rust"
@@ -94,9 +96,9 @@ name = "swift"
 extensions = ["swift"]
 # The 0.7.4-with-generated-files tag: the plain tag has no parser.c.
 grammar = { git = "https://github.com/alex-pinkus/tree-sitter-swift", rev = "82bb3a533e0801fd2bbaa11dc49676e10bf41948" }
-# Mason doesn't carry sourcekit-lsp, which comes with Xcode and Swift
-# toolchains: point `command` at it in your languages.toml.
-lsp = { command = "sourcekit-lsp", roots = ["Package.swift"] }
+# buildServer.json is how sourcekit-lsp reads Xcode projects, which it can't
+# on its own; `xcode-build-server config` writes one.
+lsp = { command = "sourcekit-lsp", roots = ["Package.swift", "buildServer.json"], comes_with = "Xcode or a Swift toolchain" }
 
 [[language]]
 name = "kotlin"

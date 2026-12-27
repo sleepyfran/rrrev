@@ -42,6 +42,9 @@
 - [x] In a stack, `ga` / `:arch` shows the layer the cursor is in; `:arch all` shows the whole stack and `:arch layer` goes back.
 - [x] `L` groups the files list under the layers of `.rrrev/arch.toml`, top layer first, without opening `:arch`; off by default and only offered when the file exists. `]f` / `[f` and `]u` / `[u` follow the grouped order.
 - [x] In a stack, `L` splits each stack layer into the layers of `.rrrev/arch.toml` its files are in, as groups under it in the stack view, and `L` again puts it back whole. From `gf` it goes back to the stack split.
+- [x] `ga` / `:arch` draws uses between Swift files, by the types they name, and lists the functions, initializers and computed properties the review changes.
+- [ ] In `:arch`, Swift files that only call another file's free functions, or members an extension adds to a system type, show no use between them.
+- [ ] `:arch` doesn't read uses in Kotlin, Go, Java, C, C++, C#, Ruby or Lua yet: their files show without lines.
 - [ ] The files list by layer reads `.rrrev/arch.toml` once at start, so edits to it need a restart.
 - [x] With `L` on, each layer's files follow the order the change runs in: an entry point (changed code only unchanged code calls) marked ▶, then what it calls, depth first. A call is a file naming a function the review adds or changes in another, so a type-only import or a use of untouched helpers doesn't count, and files that only re-export are looked through. A file the review only takes lines out of is never an entry point.
 - [x] With `L` on, each layer is a tree: a file nothing in that layer leads to (an entry point, or one called from another layer) at the top, and the files it leads to within the layer under it with `├` / `└`.
@@ -50,6 +53,8 @@
 - [ ] `:arch` doesn't mark entry points yet.
 - [ ] Hand-offs the imports can't see (router state, events, DI) don't link entry points; an `entry = [...]` hint in `.rrrev/arch.toml` could cover them.
 - [ ] Ask the language server to confirm an entry point's caller; today calls are found by name.
+- [x] `gd`, `gr` and `K` in Swift: `sourcekit-lsp` isn't in Mason, so it's found on `PATH`, where Xcode or a Swift toolchain puts it.
+- [ ] Swift in an Xcode project (no `Package.swift`) needs a `buildServer.json` from `xcode-build-server config`; `:lsp` doesn't say so when it's missing, and `rrrev pr` worktrees don't get a copy when git ignores it.
 - [ ] GitHub mode, the rest: the PR queue, CI checks, existing review threads, merging, and picking up new pushes without restarting.
 
 ## Polish

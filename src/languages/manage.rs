@@ -53,7 +53,7 @@ pub fn list(registry: &Registry) -> String {
         let server = match language.server() {
             None => "no server".to_string(),
             Some(lsp) if lsp.find().is_some() => format!("{} found", lsp.command),
-            Some(lsp) => format!("{} not in Mason", lsp.command),
+            Some(lsp) => format!("{} {}", lsp.command, lsp.why_missing()),
         };
         let _ = writeln!(out, "{:width$}  {grammar:<12}  {server}", language.name);
     }
@@ -85,6 +85,14 @@ pub fn enable(language: &Language) -> Result<String> {
 
     let mut out = format!("Enabled {name}: {}", target.display());
     match language.server() {
+        Some(lsp) if lsp.find().is_none() && lsp.comes_with.is_some() => {
+            let _ = write!(
+                out,
+                "\nIts server, {}, {}. Install that to get go to definition and references.",
+                lsp.command,
+                lsp.why_missing()
+            );
+        }
         Some(lsp) if lsp.find().is_none() => {
             let _ = write!(
                 out,

@@ -15,6 +15,7 @@ pub(super) const SYNTAX: Syntax = Syntax {
     char_literals: true,
     raw_strings: true,
     multiline_strings: true,
+    swift_strings: false,
 };
 
 pub const EXTENSIONS: &[&str] = &["rs"];

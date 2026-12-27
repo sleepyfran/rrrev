@@ -28,7 +28,7 @@ Run `cargo fmt` and `cargo test` before you call something done. Tree-sitter gra
 - `src/diff/`: the source-agnostic diff model and the `DiffSource` trait (`git.rs`, `jj.rs`, `stack.rs`). jj is read through git in a colocated workspace. New sources go behind the trait.
 - `src/organizer/`: the `:organize` planner behind a trait. The only backend today is the `claude` CLI (override it with `RRREV_CLAUDE`).
 - `src/languages/`: the language registry (`languages.toml`, which pins grammar commits) and the tree-sitter queries in `queries/<lang>/{highlights,scopes,plumbing}.scm`. Files in other languages fall back to indentation.
-- `src/lsp/`: language servers, found in Neovim's Mason folder, for `gd`, `gr` and `K`.
+- `src/lsp/`: language servers, found in Neovim's Mason folder (or on `PATH` for ones with `comes_with`, like Swift's), for `gd`, `gr` and `K`.
 - `src/arch/`: the architecture view's config (`.rrrev/arch.toml`), plus per-language import and function extraction.
 - `src/github.rs`, `src/pr_picker.rs`: PR mode through the `gh` CLI. A PR is checked out into `.git/rrrev/worktrees/pr-N` so the LSPs work.
 - `skills/rrrev-arch/SKILL.md`: the agent skill for writing `.rrrev/arch.toml`. **If you change the config format or `rrrev arch check`, update the skill too.**

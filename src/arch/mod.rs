@@ -13,6 +13,7 @@ mod lex;
 mod python;
 pub mod report;
 mod rust;
+mod swift;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -44,6 +45,7 @@ fn language(path: &str) -> Option<&'static str> {
         ("rust", rust::EXTENSIONS),
         ("ecma", ecma::EXTENSIONS),
         ("python", python::EXTENSIONS),
+        ("swift", swift::EXTENSIONS),
     ]
     .into_iter()
     .find(|(_, exts)| exts.contains(&ext))
@@ -70,6 +72,7 @@ impl Graph {
                 "rust" => rust::uses(&files, &snapshot.all),
                 "ecma" => ecma::uses(&files, &config.aliases, &snapshot.all),
                 "python" => python::uses(&files, &snapshot.all),
+                "swift" => swift::uses(&files),
                 _ => BTreeSet::new(),
             });
         }

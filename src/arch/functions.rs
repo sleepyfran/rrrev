@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::lex::{self, Syntax, Token};
-use super::{ModuleStatus, ecma, fsharp, python, rust};
+use super::{ModuleStatus, ecma, fsharp, python, rust, swift};
 
 /// A function the review adds, removes or changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +110,7 @@ fn syntax(lang: &str) -> Option<&'static Syntax> {
         "ecma" => &ecma::SYNTAX,
         "python" => &python::SYNTAX,
         "fsharp" => &fsharp::SYNTAX,
+        "swift" => &swift::SYNTAX,
         _ => return None,
     })
 }
@@ -122,6 +123,7 @@ pub(super) fn definitions(lang: &str, text: &str) -> Vec<Def> {
         "ecma" => ecma_defs(text),
         "python" => python_defs(text),
         "fsharp" => fsharp_defs(text),
+        "swift" => swift_defs(text),
         _ => Vec::new(),
     }
 }
@@ -1009,6 +1011,169 @@ fn fsharp_defs(text: &str) -> Vec<Def> {
     defs
 }
 
+/// Swift's functions, initializers and computed properties (a SwiftUI
+/// view's `body`), with the type or extension they're in.
+fn swift_defs(text: &str) -> Vec<Def> {
+    let stripped = lex::strip(text, &swift::SYNTAX, false);
+    let c = Code::new(&stripped);
+    let mut defs = Vec::new();
+    // The types around, with the token each ends on.
+    let mut owners: Vec<(usize, String)> = Vec::new();
+    let mut i = 0;
+    while i < c.toks.len() {
+        while owners.last().is_some_and(|(close, _)| i > *close) {
+            owners.pop();
+        }
+        // `.init(…)` and the like are uses.
+        let word = c.ident(i).filter(|_| i == 0 || !c.is(i - 1, '.'));
+        let owner = owners.last().map(|(_, name)| name.as_str());
+        let found = match word {
+            Some(word) if swift::starts_type(word, c.ident(i + 1)) => {
+                let mut name = c.ident(i + 1).unwrap_or_default().to_string();
+                let mut j = i + 2;
+                while c.is(j, '.')
+                    && let Some(part) = c.ident(j + 1)
+                {
+                    name = format!("{name}.{part}");
+                    j += 2;
+                }
+                if let Some(open) = c.until(j, false, |c, k| c.is(k, '{'))
+                    && let Some(close) = c.matching(open)
+                {
+                    let full = owner.map_or(name.clone(), |o| format!("{o}.{name}"));
+                    owners.push((close, full));
+                    i = open + 1;
+                    continue;
+                }
+                None
+            }
+            Some("func" | "init") => swift_fn(&c, i, owner, text),
+            Some("var") => swift_property(&c, i, owner, text),
+            _ => None,
+        };
+        match found {
+            Some((def, end)) => {
+                defs.push(def);
+                i = end + 1;
+            }
+            None => i += 1,
+        }
+    }
+    defs
+}
+
+/// Whether the token at `k` starts a statement: the first on its line, with
+/// nothing before it that carries on.
+fn swift_statement(c: &Code, k: usize) -> bool {
+    let (Some(before), Some(at)) = (c.toks.get(k.wrapping_sub(1)), c.toks.get(k)) else {
+        return false;
+    };
+    c.code[before.end..at.start].contains('\n')
+        && !matches!(before.kind, Kind::Punct(',' | ':' | '=' | '&' | '.'))
+        && !matches!(at.kind, Kind::Punct(',' | ':' | '=' | '&' | '.'))
+        && !(k > 1 && c.pair(k - 2, '-', '>'))
+}
+
+/// Where a declaration's head ends, from `k`: at its body's `{`, a `;`, the
+/// `}` around it or the next statement. The end of the file if none is there.
+fn swift_head_end(c: &Code, k: usize, stop: impl Fn(&Code, usize) -> bool) -> usize {
+    c.until(k, true, |c, j| {
+        c.is(j, '{') || c.is(j, ';') || c.is(j, '}') || stop(c, j) || swift_statement(c, j)
+    })
+    .unwrap_or(c.toks.len())
+}
+
+/// The `func` or `init` at `i`, and the token it ends on.
+fn swift_fn(c: &Code, i: usize, owner: Option<&str>, text: &str) -> Option<(Def, usize)> {
+    let is_init = c.ident(i) == Some("init");
+    // `init?(…)`, `init!(…)`, and names like `` `default` ``.
+    let (name, name_at, mut j) = if is_init {
+        let mark = c.is(i + 1, '?') || c.is(i + 1, '!');
+        ("init", i, i + 1 + usize::from(mark))
+    } else if c.is(i + 1, '`') {
+        (c.ident(i + 2)?, i + 2, i + 4)
+    } else {
+        (c.ident(i + 1)?, i + 1, i + 2)
+    };
+    if c.is(j, '<') {
+        j = c.matching(j)? + 1;
+    }
+    if !c.is(j, '(') {
+        return None;
+    }
+    let close = c.matching(j)?;
+    let params = c.between(j, close);
+    let is_where = |c: &Code, k: usize| c.ident(k) == Some("where");
+    // Past `async` and `throws(…)`, to `->` if it's there.
+    let mut k = close + 1;
+    while matches!(
+        c.ident(k),
+        Some("async" | "reasync" | "throws" | "rethrows")
+    ) {
+        k += 1;
+        if c.is(k, '(') {
+            k = c.matching(k)? + 1;
+        }
+    }
+    let mut returns = None;
+    if c.pair(k, '-', '>') {
+        let stop = swift_head_end(c, k + 2, is_where);
+        returns = Some(c.between(k + 1, stop));
+        k = stop;
+    }
+    if is_where(c, k) {
+        k = swift_head_end(c, k + 1, |_, _| false);
+    }
+    // Without a body it's a protocol's requirement.
+    let end = if c.is(k, '{') { c.matching(k)? } else { k - 1 };
+    let qualified = owner.map_or(name.to_string(), |o| format!("{o}.{name}"));
+    let signature = match returns {
+        Some(r) => format!("{qualified}({params}) -> {r}"),
+        None => format!("{qualified}({params})"),
+    };
+    // An initializer is called by its type's name.
+    let called = match owner {
+        Some(o) if is_init => o.rsplit('.').next().unwrap_or(o),
+        _ => name,
+    };
+    Some((
+        Def {
+            name: called.to_string(),
+            qualified,
+            signature,
+            text: text[c.toks[i].start..c.toks[end].end].to_string(),
+            name_at: c.toks[name_at].start,
+            start: c.toks[i].start,
+        },
+        end,
+    ))
+}
+
+/// The `var name: Type {…}` at `i`, and the token it ends on; `None` for a
+/// stored property, or one with a value.
+fn swift_property(c: &Code, i: usize, owner: Option<&str>, text: &str) -> Option<(Def, usize)> {
+    let name = c.ident(i + 1)?;
+    if !c.is(i + 2, ':') {
+        return None;
+    }
+    let open = swift_head_end(c, i + 3, |c, k| c.is(k, '='));
+    // `willSet` and `didSet` watch a stored property.
+    if !c.is(open, '{') || matches!(c.ident(open + 1), Some("willSet" | "didSet")) {
+        return None;
+    }
+    let end = c.matching(open)?;
+    let qualified = owner.map_or(name.to_string(), |o| format!("{o}.{name}"));
+    let def = Def {
+        name: name.to_string(),
+        signature: format!("{qualified}: {}", c.between(i + 2, open)),
+        qualified,
+        text: text[c.toks[i].start..c.toks[end].end].to_string(),
+        name_at: c.toks[i + 1].start,
+        start: c.toks[i].start,
+    };
+    Some((def, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1161,6 +1326,73 @@ module Mail =
                 "Sender.Create ()",
             ]
         );
+    }
+
+    #[test]
+    fn reads_swift_functions_and_properties() {
+        let text = r#"
+func top<T: View>(_ a: T, by b: [String: Int] = [:]) async throws(Failure) -> [T] where T: Sendable {
+    func inner() {}
+    var local: Int { 1 }
+}
+protocol Source {
+    var count: Int { get }
+    func load() async throws -> Diff
+    func save(_ diff: Diff)
+}
+final class Server: NSObject {
+    private var model: Model
+    var watched: Int { didSet { go() } }
+    let make: () -> Void = { print("}") }
+    init?(model: Model) { self.model = .init(model) }
+    class func shared() -> Server { "\(x) {" }
+    enum Kind {
+        case a
+        var title: String {
+            "a"
+        }
+    }
+    func `default`(
+        on: @escaping (Int) -> Void,
+    ) {}
+}
+extension Vault.Item {
+    func open() -> some View
+    {
+    }
+}
+func last()
+"#;
+        assert_eq!(
+            signatures("swift", text),
+            [
+                "top(_ a: T, by b: [String: Int] = [:]) -> [T]",
+                "Source.count: Int",
+                "Source.load() -> Diff",
+                "Source.save(_ diff: Diff)",
+                "Server.init(model: Model)",
+                "Server.shared() -> Server",
+                "Server.Kind.title: String",
+                "Server.default(on: @escaping (Int) -> Void)",
+                "Vault.Item.open() -> some View",
+                "last()",
+            ]
+        );
+        let init = &definitions("swift", text)[4];
+        assert_eq!(init.name, "Server", "called by its type's name");
+        for text in [
+            "",
+            "func",
+            "func a",
+            "func a(",
+            "init",
+            "var x:",
+            "class A {",
+            "struct A.",
+            "}",
+        ] {
+            definitions("swift", text);
+        }
     }
 
     #[test]

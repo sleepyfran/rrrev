@@ -194,7 +194,7 @@ fn arch_command(command: ArchCommand) -> Result<()> {
 #[derive(Subcommand)]
 enum LangCommand {
     /// Every language rrrev knows, whether its grammar is enabled and whether
-    /// its LSP server is in Mason's folder.
+    /// its LSP server is installed.
     List,
     /// Fetch and build languages' grammars, with git and the C compiler.
     Enable {

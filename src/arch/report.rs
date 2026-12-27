@@ -172,7 +172,7 @@ fn check_view(name: &str, config: &Config, snapshot: &Snapshot) -> String {
             .collect();
         let _ = writeln!(
             out,
-            "\nNo import scanner for {}: these modules show, but without edges.\nrrrev reads F#, Rust, JavaScript/TypeScript and Python.",
+            "\nNo import scanner for {}: these modules show, but without edges.\nrrrev reads F#, Rust, JavaScript/TypeScript, Python and Swift.",
             list.join(", ")
         );
     }

@@ -14,6 +14,7 @@ pub(super) const SYNTAX: Syntax = Syntax {
     char_literals: false,
     raw_strings: false,
     multiline_strings: false,
+    swift_strings: false,
 };
 
 pub const EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];

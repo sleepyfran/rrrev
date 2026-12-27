@@ -358,7 +358,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             (
                 ":lsp [restart]",
-                "how the language servers are doing, or start them again. They come from Mason's folder; `rrrev lang list` shows which are there",
+                "how the language servers are doing, or start them again. They come from Mason's folder (Swift's comes with Xcode); `rrrev lang list` shows which are there",
             ),
             (":w / :q", "save / quit"),
             ("?", "this help"),
