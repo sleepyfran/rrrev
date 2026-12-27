@@ -8,6 +8,7 @@ pub mod flow;
 mod fsharp;
 pub mod functions;
 pub mod glob;
+mod go;
 pub mod layout;
 mod lex;
 mod lua;
@@ -48,6 +49,7 @@ fn language(path: &str) -> Option<&'static str> {
         ("python", python::EXTENSIONS),
         ("swift", swift::EXTENSIONS),
         ("lua", lua::EXTENSIONS),
+        ("go", go::EXTENSIONS),
     ]
     .into_iter()
     .find(|(_, exts)| exts.contains(&ext))
@@ -76,6 +78,7 @@ impl Graph {
                 "python" => python::uses(&files, &snapshot.all),
                 "swift" => swift::uses(&files),
                 "lua" => lua::uses(&files, &snapshot.all),
+                "go" => go::uses(&files, &snapshot.all),
                 _ => BTreeSet::new(),
             });
         }

@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::lex::{self, Syntax, Token};
-use super::{ModuleStatus, ecma, fsharp, lua, python, rust, swift};
+use super::{ModuleStatus, ecma, fsharp, go, lua, python, rust, swift};
 
 /// A function the review adds, removes or changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +112,7 @@ fn syntax(lang: &str) -> Option<&'static Syntax> {
         "fsharp" => &fsharp::SYNTAX,
         "swift" => &swift::SYNTAX,
         "lua" => &lua::SYNTAX,
+        "go" => &go::SYNTAX,
         _ => return None,
     })
 }
@@ -126,6 +127,7 @@ pub(super) fn definitions(lang: &str, text: &str) -> Vec<Def> {
         "fsharp" => fsharp_defs(text),
         "swift" => swift_defs(text),
         "lua" => lua::definitions(text),
+        "go" => go::definitions(text),
         _ => Vec::new(),
     }
 }
