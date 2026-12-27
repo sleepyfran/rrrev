@@ -101,8 +101,18 @@ Rules of the format:
   not for ones you'd like it to hold.
 - `description` is optional and only for people reading the file.
 
-rrrev finds uses between modules by reading imports in F#, Rust, JavaScript/TypeScript and Python,
-and by type names in Swift, where files of a target don't import each other. Files in other languages still show as boxes but without lines.
+rrrev finds uses between modules by reading each file, without building the project:
+
+- Rust, JavaScript/TypeScript, Python: by their imports.
+- F#, C#, Java and Kotlin (read together), Go: by the names they use, looked up through
+  namespaces, packages and imports.
+- Swift: by type names, as files of a target don't import each other.
+- Ruby: by constants, and `require` when it names a file of the project.
+- C and C++: by `#include`. A header and its source file are separate modules, and users point
+  at the header, so put both in the same layer.
+- Lua: by `require`, `dofile`, `loadfile` and Playdate's `import`, when the name is written out.
+
+Files in other languages still show as boxes but without lines.
 
 ### Several apps: views
 

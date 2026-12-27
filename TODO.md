@@ -44,7 +44,13 @@
 - [x] In a stack, `L` splits each stack layer into the layers of `.rrrev/arch.toml` its files are in, as groups under it in the stack view, and `L` again puts it back whole. From `gf` it goes back to the stack split.
 - [x] `ga` / `:arch` draws uses between Swift files, by the types they name, and lists the functions, initializers and computed properties the review changes.
 - [ ] In `:arch`, Swift files that only call another file's free functions, or members an extension adds to a system type, show no use between them.
-- [ ] `:arch` doesn't read uses in Kotlin, Go, Java, C, C++, C#, Ruby or Lua yet: their files show without lines.
+- [x] `ga` / `:arch` draws uses, and lists the functions the review changes, for C, C++, C#, Go, Java, Kotlin, Lua and Ruby too.
+- [ ] In `:arch`, a method called on a value whose type isn't written down (`x := store.New(); x.Save()`) shows no use, in Go, Java and Kotlin.
+- [ ] In `:arch`, a C or C++ function changed only in its source file shows no callers, as they include the header. Include folders set by the build aren't read either.
+- [ ] In `:arch`, Java's `getTitle()` and Kotlin's `title` aren't matched as the same thing when listing callers.
+- [ ] In `:arch`, C# project references and `<Using Include>` in `.csproj` files aren't read, so a type two other projects both declare shows no use.
+- [ ] In `:arch`, `Gemfile` and `Rakefile` aren't read, and Rails associations (`has_many :posts`) show no use.
+- [ ] In `:arch`, Lua modules whose name is put together at run time (`require("a." .. name)`) show no use.
 - [ ] The files list by layer reads `.rrrev/arch.toml` once at start, so edits to it need a restart.
 - [x] With `L` on, each layer's files follow the order the change runs in: an entry point (changed code only unchanged code calls) marked ▶, then what it calls, depth first. A call is a file naming a function the review adds or changes in another, so a type-only import or a use of untouched helpers doesn't count, and files that only re-export are looked through. A file the review only takes lines out of is never an entry point.
 - [x] With `L` on, each layer is a tree: a file nothing in that layer leads to (an entry point, or one called from another layer) at the top, and the files it leads to within the layer under it with `├` / `└`.
