@@ -36,6 +36,10 @@ impl App {
         let Some(name) = words.next() else { return };
         let args: Vec<&str> = words.collect();
         match name {
+            "export" | "walkthrough" | "walk" | "tour" | "comments" | "verdict"
+            | "reset-original"
+                if self.is_review_only() => {}
+            "commits" => self.toggle_commits(),
             "q" | "q!" | "quit" | "qa" | "wq" | "x" => self.should_quit = true,
             "w" | "write" => {
                 self.review.mark_dirty();

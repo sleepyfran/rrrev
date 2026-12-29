@@ -1,3 +1,5 @@
+mod commits;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -859,19 +861,7 @@ impl GitSource {
         let mut spans = Vec::new();
         let mut all_sources = Vec::new();
         for change in changes {
-            let old = self.jj_parent_tree(change)?;
-            let (mut diff, new) = if change.working_copy {
-                (self.workdir_diff(old.as_ref())?, Point::Disk)
-            } else {
-                let new = self.jj_tree(&change.commit_id)?;
-                let diff = self.repo.diff_tree_to_tree(
-                    old.as_ref(),
-                    Some(&new),
-                    Some(&mut DiffOptions::new()),
-                )?;
-                (diff, point(Some(&new)))
-            };
-            diff.find_similar(None)?;
+            let (diff, old, new) = self.jj_change_diff(change)?;
             let (files, sources) = read_files(&self.repo, &diff)?;
             // Nothing to review, like the empty working copy jj keeps on top.
             if files.is_empty() {
@@ -1415,7 +1405,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn commit_all(repo: &Repository, message: &str) {
+    pub(super) fn commit_all(repo: &Repository, message: &str) {
         let mut index = repo.index().unwrap();
         index
             .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
@@ -1891,8 +1881,20 @@ mod tests {
             .unwrap();
         assert_eq!(before.files["a.txt"], bottom.files["a.txt"]);
 
+        // Its commits are the changes, without the empty working copy.
+        let list = source.commits().unwrap();
+        let titles: Vec<_> = list.commits().map(|c| c.title()).collect();
+        assert_eq!(titles, [&*diff.sections[0].title, &*diff.sections[1].title]);
+        let second = list.get(1).unwrap();
+        assert_eq!((second.files, second.added, second.removed), (2, 2, 1));
+        let commit = source.load_commit(&second.id).unwrap();
+        assert_eq!(added(&commit), ["TWO", "b"]);
+        assert_eq!(commit.sections[0].title, diff.sections[1].title);
+
         // An edit jj hasn't snapshotted yet shows in the working copy's layer.
         fs::write(dir.path().join("c.txt"), "c\n").unwrap();
+        let on_disk = source.commits().unwrap().get(2).unwrap().id.clone();
+        assert_eq!(added(&source.load_commit(&on_disk).unwrap()), ["c"]);
         let diff = source.load().unwrap();
         assert_eq!(diff.sections.len(), 3);
         assert_eq!(

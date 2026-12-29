@@ -5,6 +5,7 @@ mod appearance;
 mod arch;
 mod ask;
 mod clipboard;
+mod commit_loads;
 mod config;
 mod diff;
 mod export;
@@ -54,6 +55,7 @@ use anim::Animator;
 use app::{App, Effect};
 use appearance::Appearance;
 use ask::Assistant;
+use commit_loads::{CommitLoads, Loaded, Request};
 use diff::DiffSource;
 use diff::git::{DiffSpec, GitSource, JjReview};
 use export::{CommentSink, FileSink, Format};
@@ -505,18 +507,37 @@ fn run(
     let mut waiting: Option<diff::Diff> = None;
     // The review's generation the source last loaded for.
     let mut synced = app.source_generation;
+    // The commits for `gl`, read once it's pressed, and an answer waiting
+    // for a moment the screen can take it.
+    let mut commit_loads: Option<CommitLoads> = None;
+    let mut commits_ready: Option<Loaded> = None;
+    // Which of the review and its commits was last drawn.
+    let mut shows = app.shows;
     // What to say once that load is on screen, which a reload would clear.
     let mut note: Option<String> = None;
     while !app.should_quit {
         app.offer_grammar();
         app.tour_home();
+        if app.shows != shows {
+            // Everything kept by file, and every question about where the
+            // cursor was, is about another diff.
+            shows = app.shows;
+            highlighter.clear();
+            if let Some(old) = asked.take() {
+                lsp.server(old.server).cancel(old.id);
+            }
+            start_servers(lsp, app);
+        }
         terminal
             .draw(|frame| ui::render(frame, app, &mut highlighter, &mut anim, &keys.pending()))?;
 
         if let Some(mode) = appearance.changed() {
             app.set_appearance(mode);
         }
-        while let Ok((job, result)) = walks.try_recv() {
+        // What's for the review waits until it's back from its commits.
+        while !app.in_commits()
+            && let Ok((job, result)) = walks.try_recv()
+        {
             if walking.as_ref().is_some_and(|r| r.job == job) {
                 walking = None;
             }
@@ -585,11 +606,13 @@ fn run(
         if let Some(diff) = diffs.changed() {
             waiting = Some(diff);
         }
-        if source.is_jj() && app.source_generation != synced {
+        if source.is_jj() && !app.in_commits() && app.source_generation != synced {
             synced = app.source_generation;
             start_review_load(app, source, reviews_tx.clone());
         }
-        while let Ok((generation, result)) = reviews.try_recv() {
+        while !app.in_commits()
+            && let Ok((generation, result)) = reviews.try_recv()
+        {
             // A load for a switch that's since been switched again is stale.
             if generation != synced {
                 continue;
@@ -642,7 +665,9 @@ fn run(
                 ask_calls(lsp, app, &mut calls, query, 1);
             }
         }
-        while let Ok(result) = posts.try_recv() {
+        while !app.in_commits()
+            && let Ok(result) = posts.try_recv()
+        {
             app.finish_post(result);
         }
         while let Ok(files) = listings.try_recv() {
@@ -656,6 +681,17 @@ fn run(
                 highlighter.forget(&app.diff, &name);
             }
             app.finish_enable_language(&name, result);
+        }
+        if let Some(loaded) = commit_loads.as_ref().and_then(CommitLoads::latest) {
+            commits_ready = Some(loaded);
+        }
+        // Last, as it can put another diff on screen.
+        if app.can_show_commits() {
+            match commits_ready.take() {
+                Some(Loaded::List(job, list)) => app.finish_commits(job, list),
+                Some(Loaded::Commit(job, diff)) => app.finish_commit(job, diff),
+                None => {}
+            }
         }
         if event::poll(if anim.is_animating() {
             anim::FRAME
@@ -756,6 +792,10 @@ fn run(
                     open_in_neovim(terminal, source.workdir(), &file, line, column)
                 {
                     app.message = Some(format!("error: {e:#}"));
+                } else if app.in_commits() {
+                    // The commit stays as it is; the watcher has the edits
+                    // for the review.
+                    lsp.changed(&path);
                 } else {
                     match source.load() {
                         Ok(mut diff) => {
@@ -912,6 +952,22 @@ fn run(
                     Err(e) => app.finish_arch(job, Err(e)),
                 }
             }
+            Some(Effect::ListCommits { job }) => {
+                if commit_loads.is_none() {
+                    match CommitLoads::start(source) {
+                        Ok(loads) => commit_loads = Some(loads),
+                        Err(e) => app.finish_commits(job, Err(e)),
+                    }
+                }
+                if let Some(loads) = &commit_loads {
+                    loads.ask(Request::List { job });
+                }
+            }
+            Some(Effect::LoadCommit { job, id }) => {
+                if let Some(loads) = &commit_loads {
+                    loads.ask(Request::Commit { job, id });
+                }
+            }
             Some(Effect::ListFiles) => {
                 // Listing a big repository's new files takes a moment; the
                 // finder opens on the review's files meanwhile.
@@ -949,7 +1005,9 @@ fn run(
         }
 
         // A failed save shouldn't end the session; the next change retries.
-        if app.review.take_dirty()
+        // On a commit there's nothing to save: its marks are thrown away.
+        if !app.in_commits()
+            && app.review.take_dirty()
             && let Err(e) = app.review.save(state_file)
         {
             app.message = Some(format!("error: could not save review state: {e:#}"));

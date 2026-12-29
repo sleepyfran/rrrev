@@ -67,6 +67,11 @@ pub enum Action {
     TogglePageReviewed,
     /// `gs` / `gf`: the stack's layers, or the files.
     ShowView(View),
+    /// `gl`: the commits in the sidebar, or the review again.
+    ToggleCommits,
+    /// `]l` / `[l`: the next / previous commit, once they're listed.
+    NextCommit(usize),
+    PrevCommit(usize),
     /// `]s` / `[s`: the next / previous stack layer.
     NextLayer(usize),
     PrevLayer(usize),
@@ -319,6 +324,17 @@ pub enum Effect {
         job: u64,
         moves: std::collections::BTreeMap<String, String>,
         span: Option<crate::diff::Span>,
+    },
+    /// List the review's commits in the background, then call
+    /// `finish_commits` with the same `job`.
+    ListCommits {
+        job: u64,
+    },
+    /// Load what one of them changed in the background, then call
+    /// `finish_commit` with the same `job`.
+    LoadCommit {
+        job: u64,
+        id: String,
     },
     /// List the repository's files, then call `finish_list_files`.
     ListFiles,

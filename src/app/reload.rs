@@ -54,8 +54,14 @@ impl App {
     /// Whether a reload can go ahead without pulling something out from
     /// under the user: not while they type, select, or have a pop-up,
     /// prompt or page open over the diff, all of which a rebuild would
-    /// close or point at the wrong rows.
+    /// close or point at the wrong rows. Nor while a commit is on screen in
+    /// the review's place.
     pub fn can_reload(&self) -> bool {
+        !self.in_commits() && self.is_undisturbed()
+    }
+
+    /// Whether nothing is being typed, selected or asked over the diff.
+    pub(super) fn is_undisturbed(&self) -> bool {
         matches!(self.mode, Mode::Normal)
             && self.help_scroll.is_none()
             && !self.show_verdict
@@ -95,21 +101,33 @@ impl App {
         self.file_view = Some(fresh);
     }
 
+    /// Takes over how the session looks and what's running in it from
+    /// `from`, whose diff this one is shown instead of.
+    pub(super) fn take_session(&mut self, from: &mut App) {
+        self.set_theme(from.theme);
+        self.set_appearance(from.appearance);
+        self.grammars = std::mem::take(&mut from.grammars);
+        self.ask = std::mem::take(&mut from.ask);
+        self.lsp_status = from.lsp_status.take();
+        self.show_sidebar = from.show_sidebar;
+        self.compact = from.compact;
+        self.focus = from.focus;
+        self.show_removals = from.show_removals;
+        self.search = from.search.take();
+        self.highlight_search = from.highlight_search;
+        self.next_job = from.next_job;
+        self.set_viewport(from.viewport_width, from.viewport_height);
+    }
+
     fn replace_diff(&mut self, diff: Diff) {
         let review = std::mem::take(&mut self.review);
         let mut fresh = App::new(self.title.clone(), diff, review);
 
         // How the session looks and what's running in it.
-        fresh.set_theme(self.theme);
-        fresh.set_appearance(self.appearance);
-        fresh.grammars = std::mem::take(&mut self.grammars);
-        fresh.ask = std::mem::take(&mut self.ask);
-        fresh.lsp_status = self.lsp_status.take();
+        fresh.take_session(self);
         fresh.updated = self.updated;
-        fresh.show_sidebar = self.show_sidebar;
-        fresh.compact = self.compact;
-        fresh.focus = self.focus;
-        fresh.show_removals = self.show_removals;
+        fresh.shows = self.shows;
+        fresh.listing_commits = self.listing_commits;
         fresh.interdiff = self.interdiff;
         fresh.stack_order = self.stack_order;
         // Before the config, which splits the stack by it.
@@ -117,9 +135,6 @@ impl App {
         fresh.set_arch_config(self.arch_config.take());
         fresh.source_generation = self.source_generation;
         fresh.switching = self.switching;
-        fresh.search = self.search.take();
-        fresh.highlight_search = self.highlight_search;
-        fresh.next_job = self.next_job;
         fresh.walking = self.walking;
         fresh.writing = self.writing.take();
         fresh.last_walkthrough = self.last_walkthrough.take();
@@ -164,7 +179,6 @@ impl App {
         if view_works && fresh.view != self.view {
             fresh.set_view(self.view);
         }
-        fresh.set_viewport(self.viewport_width, self.viewport_height);
 
         let anchor = self.anchor();
         fresh.return_to(anchor);

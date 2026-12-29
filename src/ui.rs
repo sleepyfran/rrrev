@@ -9,10 +9,12 @@ use ratatui::{
 use std::ops::Range;
 
 mod arch;
+mod commits;
 mod file_finder;
 mod pr_picker;
 mod walkthrough;
 use arch::render_arch;
+use commits::render_commits_sidebar;
 use file_finder::render_file_finder;
 pub use pr_picker::render_pr_picker;
 use walkthrough::{render_walkthrough, render_walkthrough_menu};
@@ -989,6 +991,12 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
         Some(started) => format!("{} loading the stack… · ", spinner(started)),
         None => String::new(),
     };
+    let loading = app.commits.as_ref().and_then(|look| look.loading);
+    let commits = match app.listing_commits.or(loading) {
+        Some(job) if app.in_commits() => format!("{} loading · ", spinner(job.started)),
+        Some(job) => format!("{} listing the commits… · ", spinner(job.started)),
+        None => String::new(),
+    };
     let seen = format!("{}% seen · ", app.line_stats().seen_percent());
     let badge = updated.map(|lit| {
         let style = if lit {
@@ -1016,9 +1024,11 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
             "{walking}{tours} tour{} ",
             if tours == 1 { "" } else { "s" }
         )
+    } else if let Some(position) = app.commit_position() {
+        format!("{asking}{commits}{position} · q back to the review ")
     } else {
         format!(
-            "{switching}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
+            "{switching}{commits}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
             progress.reviewed, progress.total
         )
     };
@@ -1030,7 +1040,7 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
         left
     };
     let pad = (area.width as usize).saturating_sub(left.chars().count() + wide);
-    let right_style = if progress.is_complete() {
+    let right_style = if progress.is_complete() && !app.in_commits() {
         Style::new().fg(p.green)
     } else {
         Style::new()
@@ -1109,15 +1119,19 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-/// The file list or the stack, docked at the left of `area` or as a pop-up
+/// The file list, the stack or the commits, docked at the left of `area` or as a pop-up
 /// centred over it. Returns where it was drawn, and where each entry shown
-/// (by file or page index) went.
+/// (by file or page index) went; commits aren't either.
 fn render_sidebar(
     frame: &mut Frame,
     area: Rect,
     app: &App,
     popup: bool,
 ) -> (Rect, Vec<(usize, Rect)>) {
+    if let Some(look) = app.commits.as_ref().filter(|look| look.listed) {
+        let rect = render_commits_sidebar(frame, area, app, look, popup);
+        return (rect, Vec::new());
+    }
     match app.view {
         View::Files => render_files_sidebar(frame, area, app, popup),
         View::Stack => render_stack_sidebar(frame, area, app, popup),
@@ -1151,7 +1165,7 @@ fn sidebar_frame(
         },
     );
     let (area, block) = if popup {
-        let height = (entries as u16 + 2).clamp(3, area.height.saturating_sub(2));
+        let height = (entries as u16 + 2).clamp(3, area.height.saturating_sub(2).max(3));
         let rect = centered(area, 72.min(area.width.saturating_sub(4)), height);
         clear(frame, rect, &app.palette);
         let hint = Line::from(" j/k move · Enter / Esc close ").dim();
@@ -1506,7 +1520,12 @@ fn render_body(
         return drawn;
     }
     if app.rows.is_empty() {
-        frame.render_widget(Paragraph::new(" No changes to review.").dim(), area);
+        let text = match &app.commits {
+            Some(look) if look.loading.is_some() => " Loading the commit…",
+            Some(_) => " This commit changes no files.",
+            None => " No changes to review.",
+        };
+        frame.render_widget(Paragraph::new(text).dim(), area);
         return drawn;
     }
     let selection = app.selection();
@@ -1594,8 +1613,8 @@ fn row_line(app: &App, row: Row) -> Line<'static> {
                 Span::styled("▌ ", Style::new().fg(p.magenta)),
                 Span::styled(text, style),
             ];
-            // How far this step is, after its title.
-            if line == 0 {
+            // How far this step is, after its title; a commit isn't reviewed.
+            if line == 0 && !app.in_commits() {
                 let progress = app.group_progress(group);
                 spans.push(if progress.is_complete() {
                     let next = if group + 1 < app.pages().len() {
@@ -2737,6 +2756,7 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
         _ if app.file_finder.is_some() => " FIND ",
         _ if app.references.is_some() => " REFERENCES ",
         _ if app.theme_picker.is_some() => " THEME ",
+        (_, Focus::Sidebar) if app.lists_commits() => " COMMITS ",
         (_, Focus::Sidebar) => " FILES ",
         _ => " NORMAL ",
     };
@@ -2846,6 +2866,9 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
                 }
                 _ if app.file_view.is_some() => {
                     " ? help  ]c [c changes  / search  Enter nvim  q back to the diff "
+                }
+                _ if app.in_commits() => {
+                    " ? help  ]l [l commits  ]f [f files  gf its files  q back to the review "
                 }
                 _ if !app.show_removals => {
                     " removals hidden: - to show  ? help  r review  c comment  a ask  q quit "

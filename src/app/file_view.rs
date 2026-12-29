@@ -235,10 +235,13 @@ impl App {
     /// another file closes the file view and carries on as usual (the action
     /// is handed back); `Enter` and `Esc` go back to the file.
     pub(super) fn sidebar_action_in_file_view(&mut self, action: Action) -> Option<Action> {
-        match super::navigation::sidebar_action(action, self.compact) {
+        match super::navigation::sidebar_action(action, self.compact, self.lists_commits()) {
             Action::FocusDiff | Action::Cancel | Action::Quit => self.focus = Focus::Diff,
             Action::ToggleHelp => self.help_scroll = Some(0),
-            next @ (Action::NextFile(_) | Action::PrevFile(_)) => {
+            next @ (Action::NextFile(_)
+            | Action::PrevFile(_)
+            | Action::NextCommit(_)
+            | Action::PrevCommit(_)) => {
                 self.file_view = None;
                 return Some(next);
             }

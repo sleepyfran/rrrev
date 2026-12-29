@@ -4,10 +4,15 @@
 use super::{Action, App, Row, View};
 
 /// In the sidebar, vertical motions move between files instead of rows. In
-/// the pop-up sidebar, `q` closes it rather than quitting.
-pub(super) fn sidebar_action(action: Action, popup: bool) -> Action {
+/// the pop-up sidebar, `q` closes it rather than quitting. With `commits`
+/// listed there, they move between those.
+pub(super) fn sidebar_action(action: Action, popup: bool, commits: bool) -> Action {
     match action {
         Action::Quit if popup => Action::FocusDiff,
+        Action::Down(n) if commits => Action::NextCommit(n),
+        Action::Up(n) if commits => Action::PrevCommit(n),
+        Action::Top if commits => Action::PrevCommit(usize::MAX),
+        Action::Bottom if commits => Action::NextCommit(usize::MAX),
         Action::Down(n) => Action::NextFile(n),
         Action::Up(n) => Action::PrevFile(n),
         Action::Top => Action::PrevFile(usize::MAX),

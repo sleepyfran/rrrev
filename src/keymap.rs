@@ -69,6 +69,7 @@ impl KeyHandler {
             (Some('g'), KeyCode::Char('g')) => Action::Top,
             (Some('g'), KeyCode::Char('s')) => Action::ShowView(View::Stack),
             (Some('g'), KeyCode::Char('f')) => Action::ShowView(View::Files),
+            (Some('g'), KeyCode::Char('l')) => Action::ToggleCommits,
             (Some('g'), KeyCode::Char('c')) => Action::ListComments,
             (Some('g'), KeyCode::Char('d')) => Action::GoTo(GoTo::Definition),
             (Some('g'), KeyCode::Char('y')) => Action::GoTo(GoTo::TypeDefinition),
@@ -78,6 +79,8 @@ impl KeyHandler {
             (Some('g'), KeyCode::Char('w')) => Action::OpenWalkthrough,
             (Some('g'), KeyCode::Char('a')) => Action::OpenArch,
             (Some('g'), KeyCode::Char('u')) => Action::GoLater,
+            (Some(']'), KeyCode::Char('l')) => Action::NextCommit(n),
+            (Some('['), KeyCode::Char('l')) => Action::PrevCommit(n),
             (Some(']'), KeyCode::Char('s')) => Action::NextLayer(n),
             (Some('['), KeyCode::Char('s')) => Action::PrevLayer(n),
             (Some(']'), KeyCode::Char('c')) => Action::NextHunk(n),
@@ -342,6 +345,9 @@ mod tests {
         assert_eq!(press(&mut h, "-"), Some(Action::ToggleRemovals));
         assert_eq!(press(&mut h, "gs"), Some(Action::ShowView(View::Stack)));
         assert_eq!(press(&mut h, "gf"), Some(Action::ShowView(View::Files)));
+        assert_eq!(press(&mut h, "gl"), Some(Action::ToggleCommits));
+        assert_eq!(press(&mut h, "2]l"), Some(Action::NextCommit(2)));
+        assert_eq!(press(&mut h, "[l"), Some(Action::PrevCommit(1)));
         assert_eq!(press(&mut h, "gc"), Some(Action::ListComments));
         assert_eq!(press(&mut h, "ga"), Some(Action::OpenArch));
         assert_eq!(press(&mut h, "gu"), Some(Action::GoLater));

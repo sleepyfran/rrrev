@@ -110,6 +110,14 @@ impl Highlighter {
             .retain(|(path, _), _| !changed.contains(&path.as_str()));
     }
 
+    /// Drops everything highlighted for the diff and the files shown whole,
+    /// for another diff in its place.
+    pub fn clear(&mut self) {
+        self.cache.clear();
+        self.sources.clear();
+        self.files.clear();
+    }
+
     /// Drops what was highlighted in `language`, to highlight it again with
     /// a grammar built since.
     pub fn forget(&mut self, diff: &Diff, language: &str) {

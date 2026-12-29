@@ -9,6 +9,7 @@ mod column;
 mod command;
 mod comments;
 mod comments_menu;
+mod commits;
 mod context;
 mod file_finder;
 mod file_view;
@@ -38,6 +39,7 @@ pub use arch::{ArchState, ArchView, CallQuery, Column};
 pub use ask::{Answer, AskPanel};
 pub use column::FindChar;
 pub use comments_menu::{CommentsMenu, DismissCopied};
+pub use commits::CommitsLook;
 pub use context::{context_numbers, context_text, is_above};
 pub use file_finder::{FileFinder, FinderAction};
 pub use file_view::{FileView, Mark};
@@ -78,6 +80,14 @@ pub struct App {
     pub diff: Diff,
     pub review: ReviewState,
     pub view: View,
+    /// The commits (`gl`), while one of them is on screen in place of the
+    /// review.
+    pub commits: Option<CommitsLook>,
+    /// The listing of the commits, while `gl` waits for it.
+    pub listing_commits: Option<Job>,
+    /// Goes up when a commit takes the review's place on screen, or gives it
+    /// back, for the loop to drop what it keeps by file.
+    pub shows: u64,
     /// A stack's pages, layer by layer, each split by `L` into the layers
     /// of `.rrrev/arch.toml` while that's on; empty for a plain diff.
     pub stack: Vec<stack::StackPage>,
@@ -228,6 +238,9 @@ impl App {
             diff,
             review,
             view: View::Files,
+            commits: None,
+            listing_commits: None,
+            shows: 0,
             stack: Vec::new(),
             page: 0,
             rows: Vec::new(),
@@ -429,7 +442,13 @@ impl App {
         let action = match self.focus {
             Focus::Diff => action,
             Focus::Sidebar if action.is_horizontal() => return,
-            Focus::Sidebar => navigation::sidebar_action(action, self.compact),
+            Focus::Sidebar => {
+                navigation::sidebar_action(action, self.compact, self.lists_commits())
+            }
+        };
+        let Some(action) = self.action_in_commits(action) else {
+            self.scroll_into_view();
+            return;
         };
         match action {
             Action::Down(n) => self.move_by(n as isize),
@@ -469,6 +488,9 @@ impl App {
             Action::ToggleReviewed => self.toggle_reviewed(),
             Action::TogglePageReviewed => self.toggle_page_or_file_reviewed(),
             Action::ShowView(view) => self.show_view(view),
+            Action::ToggleCommits => self.toggle_commits(),
+            // Taken by `action_in_commits`.
+            Action::NextCommit(_) | Action::PrevCommit(_) => {}
             Action::NextLayer(n) => self.jump_layer(n, true),
             Action::PrevLayer(n) => self.jump_layer(n, false),
             Action::StartVisual => self.toggle_visual(),

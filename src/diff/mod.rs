@@ -1,5 +1,6 @@
 //! Source-agnostic diff model, plus the trait every diff source implements.
 
+pub mod commits;
 pub mod git;
 pub mod jj;
 pub mod later;

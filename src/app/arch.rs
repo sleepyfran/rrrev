@@ -298,6 +298,7 @@ impl App {
             return None;
         }
         Some(match self.arch.layer {
+            _ if self.in_commits() => "this commit".to_string(),
             Some(l) => format!("layer {} of {}", l + 1, self.diff.sections.len()),
             None => "whole stack".to_string(),
         })
@@ -311,6 +312,7 @@ impl App {
                 self.arch.open = true;
                 self.load_arch();
             }
+            ["all" | "layer"] if self.is_review_only() => {}
             ["all"] => {
                 self.arch.whole = true;
                 self.open_arch();
@@ -865,6 +867,9 @@ impl App {
 
     /// `r`: marks all of a module's changes reviewed, or all not.
     fn toggle_module_reviewed(&mut self, module: Option<usize>) {
+        if self.is_review_only() {
+            return;
+        }
         let Some(module) = module else {
             return;
         };

@@ -112,6 +112,7 @@ impl App {
             Ok(()) => {
                 self.diff.forget_outlines(name);
                 self.fold_new_plumbing();
+                self.enable_language_in_review(name);
                 format!("Enabled {name}")
             }
             Err(e) => format!("error: cannot enable {name}: {e:#}"),

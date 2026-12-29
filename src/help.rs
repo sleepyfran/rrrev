@@ -306,6 +306,28 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        title: "Commits",
+        entries: &[
+            (
+                "gl   :commits",
+                "the review's commits in the sidebar, by layer in a stack, each with its files and lines changed; j / k there show one on the right, under its message. With only uncommitted changes, they're the commits the branch adds, or the latest ones on main",
+            ),
+            (
+                "]l / [l",
+                "next / previous commit, from the diff too (counts work: 2]l)",
+            ),
+            ("]s / [s", "in a stack, the next / previous layer's commits"),
+            (
+                "gf",
+                "the files of the commit in the sidebar, one at a time; gl lists the commits again",
+            ),
+            (
+                "q   gl",
+                "back to the review, where you left it. Commits are only for looking: nothing is marked, commented or saved there",
+            ),
+        ],
+    },
+    Section {
         title: "Stacks (rrrev stack)",
         entries: &[
             (

@@ -4,7 +4,7 @@
 use super::{App, Focus, Mode, StackPlace, View};
 use crate::diff::LineKind;
 use crate::review::Comment;
-use crate::text::{wrap_words, wrapped_height};
+use crate::text::{unwrap_paragraphs, wrap_words, wrapped_height};
 
 /// One visible row of the current page, pointing back into the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +104,12 @@ impl App {
             self.diff.sections.len(),
             &self.diff.sections[place.layer].title,
         );
-        let layer = format!("{}/{layers} {layer}", place.layer + 1);
+        // A commit's page is the only one there is.
+        let layer = if self.in_commits() {
+            layer.clone()
+        } else {
+            format!("{}/{layers} {layer}", place.layer + 1)
+        };
         let title = match place.group {
             None => layer,
             Some((i, count)) => format!("{layer} · {}/{count} {}", i + 1, page.title),
@@ -112,8 +117,13 @@ impl App {
         let title = wrap_words(&title, width)
             .into_iter()
             .map(|line| (true, line));
-        let rationale = wrap_words(&page.rationale, width)
+        let rationale = unwrap_paragraphs(&page.rationale)
             .into_iter()
+            .flat_map(|line| match wrap_words(&line, width) {
+                // The gap between two paragraphs.
+                lines if lines.is_empty() => vec![String::new()],
+                lines => lines,
+            })
             .map(|line| (false, line));
         title.chain(rationale).collect()
     }
@@ -134,6 +144,11 @@ impl App {
 
     /// Where the page sits, for the status line: `layer 2/3 · group 1/4`.
     pub fn page_position(&self) -> String {
+        if self.lists_commits()
+            && let Some(position) = self.commit_position()
+        {
+            return position;
+        }
         match self.view {
             View::Files => format!(
                 "file {}/{}",
