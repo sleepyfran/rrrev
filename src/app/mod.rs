@@ -85,6 +85,8 @@ pub struct App {
     pub commits: Option<CommitsLook>,
     /// The listing of the commits, while `gl` waits for it.
     pub listing_commits: Option<Job>,
+    /// Set until the list `rrrev commits` asked for is in.
+    opens_on_commits: bool,
     /// Goes up when a commit takes the review's place on screen, or gives it
     /// back, for the loop to drop what it keeps by file.
     pub shows: u64,
@@ -240,6 +242,7 @@ impl App {
             view: View::Files,
             commits: None,
             listing_commits: None,
+            opens_on_commits: false,
             shows: 0,
             stack: Vec::new(),
             page: 0,

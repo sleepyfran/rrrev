@@ -1025,7 +1025,12 @@ fn render_title(frame: &mut Frame, area: Rect, app: &App, updated: Option<bool>)
             if tours == 1 { "" } else { "s" }
         )
     } else if let Some(position) = app.commit_position() {
-        format!("{asking}{commits}{position} · q back to the review ")
+        let q = if app.commits.as_ref().is_some_and(|look| look.quits) {
+            "quit"
+        } else {
+            "back to the review"
+        };
+        format!("{asking}{commits}{position} · q {q} ")
     } else {
         format!(
             "{switching}{commits}{walking}{asking}{comments}{seen}{}/{} hunks reviewed{done} ",
@@ -2866,6 +2871,9 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, pending: &str) {
                 }
                 _ if app.file_view.is_some() => {
                     " ? help  ]c [c changes  / search  Enter nvim  q back to the diff "
+                }
+                _ if app.commits.as_ref().is_some_and(|look| look.quits) => {
+                    " ? help  ]l [l commits  ]f [f files  gf its files  q quit "
                 }
                 _ if app.in_commits() => {
                     " ? help  ]l [l commits  ]f [f files  gf its files  q back to the review "

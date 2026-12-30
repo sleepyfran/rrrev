@@ -1,5 +1,5 @@
 //! The commits in the sidebar (`gl`): two lines each, its subject and then
-//! its id and size, under their layers in a stack.
+//! its id, age and size, under their layers in a stack.
 
 use ratatui::{
     Frame,
@@ -29,9 +29,17 @@ pub(super) fn render_commits_sidebar(
 ) -> Rect {
     let mut items = Vec::new();
     let mut index = 0;
-    for (layer, group) in look.list.groups.iter().enumerate() {
+    // Layers are numbered from the bottom of the stack, which is listed last.
+    let mut layer = look
+        .list
+        .groups
+        .iter()
+        .filter(|g| g.title.is_some())
+        .count();
+    for group in &look.list.groups {
         if group.title.is_some() {
             items.push(Item::Layer(layer, group));
+            layer -= 1;
         }
         for commit in &group.commits {
             items.push(Item::Subject(index, commit));
@@ -79,7 +87,7 @@ pub(super) fn render_commits_sidebar(
 
 /// ` 2 #12 auth        3`, the layer's title and how many commits it has.
 fn layer_line(layer: usize, group: &CommitGroup, width: usize, p: &Palette) -> Line<'static> {
-    let number = format!("{:>2} ", layer + 1);
+    let number = format!("{layer:>2} ");
     let count = format!(" {}", group.commits.len());
     let room = width.saturating_sub(number.len() + count.len());
     let title = truncate_right(group.title.as_deref().unwrap_or(""), room);
@@ -92,7 +100,7 @@ fn layer_line(layer: usize, group: &CommitGroup, width: usize, p: &Palette) -> L
     ])
 }
 
-/// `   abc1234 · 3 files  +12 -4`, the counts at the right edge.
+/// `   abc1234 · 3d · 3 files  +12 -4`, the counts at the right edge.
 fn size_line(commit: &Commit, width: usize, p: &Palette) -> Line<'static> {
     let s = if commit.files == 1 { "" } else { "s" };
     let (added, removed) = (
@@ -100,13 +108,19 @@ fn size_line(commit: &Commit, width: usize, p: &Palette) -> Line<'static> {
         format!(" -{}", commit.removed),
     );
     let room = width.saturating_sub(added.len() + removed.len());
-    // The files go before the id does when there isn't room for both.
+    // Without room for all of it, the files go first and then the id.
+    let (short, age) = (&commit.short, &commit.age);
     let files = format!("{} file{s}", commit.files);
-    let both = format!("   {} · {files}", commit.short);
-    let left = if both.chars().count() <= room {
-        both
-    } else {
+    let left = if commit.is_uncommitted() {
         truncate_right(&format!("   {files}"), room)
+    } else {
+        [
+            format!("   {short} · {age} · {files}"),
+            format!("   {short} · {age}"),
+        ]
+        .into_iter()
+        .find(|text| text.chars().count() <= room)
+        .unwrap_or_else(|| truncate_right(&format!("   {age}"), room))
     };
     let pad = room.saturating_sub(left.chars().count());
     Line::from(vec![
@@ -146,6 +160,7 @@ mod tests {
             id: format!("id{i}"),
             short: format!("abc{i:04}"),
             summary: format!("Subject number {i}"),
+            age: "3d".into(),
             files: i,
             added: 120 + i,
             removed: 4,
@@ -160,7 +175,7 @@ mod tests {
             panic!("no list asked for");
         };
         let list = CommitList {
-            groups: vec![group("#7 types", 1..3), group("#8 logic", 3..20)],
+            groups: vec![group("#8 logic", 1..3), group("#7 types", 3..20)],
             ..Default::default()
         };
         app.finish_commits(job, Ok(list));
@@ -192,9 +207,10 @@ mod tests {
                 .position(|r| r.chars().take(42).collect::<String>().contains(text))
                 .unwrap_or_else(|| panic!("no {text} in {rows:#?}"))
         };
-        assert!(at("#7 types") < at("Subject number 1"));
-        assert!(at("Subject number 2") < at("#8 logic"));
-        assert!(rows[at("abc0001 · 1 file ")].contains("+121 -4"));
+        assert!(rows[at("#8 logic")].contains(" 2 #8"));
+        assert!(at("#8 logic") < at("Subject number 1"));
+        assert!(at("Subject number 2") < at("#7 types"));
+        assert!(rows[at("abc0001 · 3d · 1 file ")].contains("+121 -4"));
         // The whole commit on the right, under its message.
         let all = rows.concat();
         assert!(all.contains("Why it's needed.") && !all.contains("1/1 "));

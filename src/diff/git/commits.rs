@@ -5,18 +5,35 @@ use git2::{Commit as GitCommit, DiffOptions, Oid, Sort, Tree};
 use anyhow::{Context, Result, bail};
 
 use super::{DiffSpec, GitSource, point, read_files};
-use crate::diff::commits::{Commit, CommitGroup, CommitList, LATEST, MOST};
+use crate::diff::commits::{Commit, CommitGroup, CommitList, LATEST, MOST, UNCOMMITTED_ID};
 use crate::diff::{Diff, FileDiff, Point, Span, jj};
-use crate::text::ago;
+use crate::text::{ago, ago_short};
 
 /// What a commit with no message is called, as jj does.
 const NO_MESSAGE: &str = "(no description)";
+/// What the entry for the changes in the working folder is called.
+const UNCOMMITTED_TITLE: &str = "Uncommitted";
 
 impl GitSource {
-    /// The commits the review covers, oldest first, grouped by layer in a
+    /// The commits the review covers, newest first, grouped by layer in a
     /// stack. A review of what isn't committed yet has none, so it lists
-    /// the ones the branch adds, or failing that its latest.
+    /// the ones the branch adds, or failing that its latest. What isn't
+    /// committed goes on top when the list ends at what's checked out.
     pub fn commits(&self) -> Result<CommitList> {
+        let mut list = self.committed()?;
+        if self.ends_at_checkout()
+            && let Some(commit) = self.uncommitted()?
+        {
+            let group = CommitGroup {
+                title: None,
+                commits: vec![commit],
+            };
+            list.groups.insert(0, group);
+        }
+        Ok(list)
+    }
+
+    fn committed(&self) -> Result<CommitList> {
         let one = |from: Option<Oid>, to: Oid| -> Result<CommitList> {
             let (group, cut) = self.commit_group(None, from, to)?;
             Ok(CommitList {
@@ -73,6 +90,7 @@ impl GitSource {
                     list.groups.push(group);
                     list.cut |= cut;
                 }
+                list.groups.reverse();
                 Ok(list)
             }
             DiffSpec::Jj { revset, .. } => {
@@ -84,13 +102,16 @@ impl GitSource {
                         continue;
                     }
                     let summary = summary(&change.description);
+                    let commit = self.repo.find_commit(Oid::from_str(&change.commit_id)?)?;
                     group.commits.push(counted(
+                        &commit,
                         change.change_id.clone(),
                         change.short.clone(),
                         summary,
                         &diff,
                     )?);
                 }
+                group.commits.reverse();
                 Ok(CommitList {
                     groups: vec![group],
                     ..Default::default()
@@ -99,9 +120,70 @@ impl GitSource {
         }
     }
 
+    /// Whether the newest commit listed is the one checked out, so that the
+    /// changes in the working folder come right after it. jj lists its
+    /// working copy as a change already, and a pull request is someone
+    /// else's work.
+    fn ends_at_checkout(&self) -> bool {
+        let id = |rev: &str| self.commit(rev).ok().map(|c| c.id());
+        let is_head = |rev: &str| id(rev).is_some_and(|to| id("HEAD") == Some(to));
+        match &self.spec {
+            DiffSpec::WorkTree
+            | DiffSpec::Staged
+            | DiffSpec::RevToWorkTree(_)
+            | DiffSpec::Last(_)
+            | DiffSpec::Branch { .. } => true,
+            DiffSpec::Range { to, .. } | DiffSpec::MergeBase { to, .. } => is_head(to),
+            DiffSpec::Commit(rev) => is_head(rev),
+            DiffSpec::Stack(stack) => self
+                .current_branch()
+                .is_some_and(|current| stack.layers.iter().any(|l| l.branch == current)),
+            DiffSpec::Jj { .. } | DiffSpec::PullRequest { .. } | DiffSpec::Tour => false,
+        }
+    }
+
+    /// The changes not committed yet, staged or not, as an entry of the
+    /// list. `None` when there are none.
+    fn uncommitted(&self) -> Result<Option<Commit>> {
+        let mut diff = self.workdir_diff(self.head_tree().as_ref())?;
+        diff.find_similar(None)?;
+        if diff.deltas().len() == 0 {
+            return Ok(None);
+        }
+        let stats = diff.stats()?;
+        Ok(Some(Commit {
+            id: UNCOMMITTED_ID.to_string(),
+            summary: UNCOMMITTED_TITLE.to_string(),
+            files: diff.deltas().len(),
+            added: stats.insertions(),
+            removed: stats.deletions(),
+            ..Default::default()
+        }))
+    }
+
+    fn load_uncommitted(&self) -> Result<Diff> {
+        let old = self.head_tree();
+        let mut diff = self.workdir_diff(old.as_ref())?;
+        diff.find_similar(None)?;
+        let (files, sources) = read_files(&self.repo, &diff)?;
+        let span = Span {
+            old: point(old.as_ref()),
+            new: Point::Disk,
+        };
+        let about = format!("{} · as it is on disk", size(&files));
+        Ok(
+            Diff::sectioned(vec![(UNCOMMITTED_TITLE.to_string(), about, files)])
+                .with_spans(vec![span])
+                .with_sources(sources),
+        )
+    }
+
     /// What one commit of `commits` changed, by its id, as a page of its
     /// own headed by its message.
     pub fn load_commit(&self, id: &str) -> Result<Diff> {
+        if id == UNCOMMITTED_ID {
+            return self.load_uncommitted();
+        }
         let (diff, span, title, commit, mut notes) = if let DiffSpec::Jj { revset, .. } = &self.spec
         {
             let changes = jj::changes(self.workdir(), revset)?;
@@ -153,7 +235,7 @@ impl GitSource {
         .map(|c| c.id())
     }
 
-    /// The commits in `to`'s history that aren't in `from`'s, oldest first,
+    /// The commits in `to`'s history that aren't in `from`'s, newest first,
     /// and whether there were too many to list them all.
     fn commit_group(
         &self,
@@ -170,7 +252,6 @@ impl GitSource {
         let mut ids = walk.take(MOST + 1).collect::<Result<Vec<_>, _>>()?;
         let cut = ids.len() > MOST;
         ids.truncate(MOST);
-        ids.reverse();
         let commits = self.read_commits(&ids)?;
         Ok((CommitGroup { title, commits }, cut))
     }
@@ -196,6 +277,7 @@ impl GitSource {
                 let commit = self.repo.find_commit(id)?;
                 let (diff, ..) = self.commit_diff(&commit)?;
                 counted(
+                    &commit,
                     id.to_string(),
                     short(&commit),
                     summary(&message(&commit)),
@@ -246,12 +328,19 @@ impl GitSource {
     }
 }
 
-fn counted(id: String, short: String, summary: String, diff: &git2::Diff) -> Result<Commit> {
+fn counted(
+    commit: &GitCommit,
+    id: String,
+    short: String,
+    summary: String,
+    diff: &git2::Diff,
+) -> Result<Commit> {
     let stats = diff.stats()?;
     Ok(Commit {
         id,
         short,
         summary,
+        age: ago_short(seconds_since(commit)),
         files: diff.deltas().len(),
         added: stats.insertions(),
         removed: stats.deletions(),
@@ -288,15 +377,20 @@ fn summary(message: &str) -> String {
     }
 }
 
+/// How long it is since the commit was written.
+fn seconds_since(commit: &GitCommit) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    now - commit.author().when().seconds()
+}
+
 /// What goes under a commit's title: who made it and when, anything worth
 /// knowing about it, then the rest of its message.
 fn about(commit: &GitCommit, notes: &[&str]) -> String {
     let author = commit.author();
     let name = String::from_utf8_lossy(author.name_bytes()).into_owned();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let mut text = format!("{name}, {}", ago(now - author.when().seconds()));
+    let mut text = format!("{name}, {}", ago(seconds_since(commit)));
     for note in notes {
         text += &format!(". {}", note.trim_end_matches('.'));
     }
@@ -367,8 +461,8 @@ mod tests {
             assert!(!list.latest && !list.cut);
             assert_eq!(list.groups.len(), 1);
             assert_eq!(list.groups[0].title, None);
-            assert_eq!(summaries(&list.groups[0]), ["first", "second", "third"]);
-            let third = list.get(2).unwrap();
+            assert_eq!(summaries(&list.groups[0]), ["third", "second", "first"]);
+            let third = list.get(0).unwrap();
             assert_eq!((third.files, third.added, third.removed), (1, 0, 1));
         }
         let one = list(dir.path(), DiffSpec::Commit("HEAD~1".into()));
@@ -389,11 +483,11 @@ mod tests {
             layers: vec![layer("one", "main", Some(7)), layer("two", "one", None)],
         };
         let list = list(dir.path(), DiffSpec::Stack(stack));
-        assert_eq!(list.groups[0].title.as_deref(), Some("#7 one"));
-        assert_eq!(summaries(&list.groups[0]), ["first", "second"]);
-        assert_eq!(list.groups[1].title.as_deref(), Some("two"));
-        assert_eq!(summaries(&list.groups[1]), ["third"]);
-        assert_eq!(list.starts(), [0, 2]);
+        assert_eq!(list.groups[0].title.as_deref(), Some("two"));
+        assert_eq!(summaries(&list.groups[0]), ["third"]);
+        assert_eq!(list.groups[1].title.as_deref(), Some("#7 one"));
+        assert_eq!(summaries(&list.groups[1]), ["second", "first"]);
+        assert_eq!(list.starts(), [0, 1]);
     }
 
     #[test]
@@ -402,7 +496,28 @@ mod tests {
         repo.set_head("refs/heads/main").unwrap();
         let latest = list(dir.path(), DiffSpec::WorkTree);
         assert!(latest.latest);
-        assert_eq!(summaries(&latest.groups[0]), ["init"]);
+        // Only `HEAD` moved, so the files differ from it.
+        let all: Vec<_> = latest.commits().map(|c| c.summary.as_str()).collect();
+        assert_eq!(all, ["Uncommitted", "init"]);
+    }
+
+    #[test]
+    fn whats_not_committed_goes_on_top() {
+        let (dir, _repo) = stacked();
+        fs::write(dir.path().join("new.txt"), "n\n").unwrap();
+        let source = GitSource::discover(dir.path(), DiffSpec::WorkTree).unwrap();
+        let listed = source.commits().unwrap();
+        let top = listed.get(0).unwrap();
+        assert!(top.is_uncommitted());
+        assert_eq!((top.files, top.added, top.removed), (1, 1, 0));
+        assert_eq!(listed.get(1).unwrap().summary, "third");
+        let diff = source.load_commit(&top.id).unwrap();
+        assert_eq!(diff.sections[0].title, "Uncommitted");
+        assert_eq!(diff.files[0].path(), "new.txt");
+        // Not on a list that ends before what's checked out.
+        let older = list(dir.path(), DiffSpec::Commit("HEAD~1".into()));
+        assert_eq!(summaries(&older.groups[0]), ["second"]);
+        assert_eq!(older.len(), 1);
     }
 
     #[test]
@@ -420,10 +535,11 @@ mod tests {
         let list = source.commits().unwrap();
         // Not what's on disk.
         fs::write(dir.path().join("a.txt"), "edited\n").unwrap();
-        let diff = source.load_commit(&list.get(0).unwrap().id).unwrap();
+        let first = list.get(2).unwrap();
+        let diff = source.load_commit(&first.id).unwrap();
         assert_eq!(diff.files.len(), 1);
         assert_eq!(diff.files[0].stats(), (1, 0));
-        assert_eq!(diff.sections[0].title, list.get(0).unwrap().title());
+        assert_eq!(diff.sections[0].title, first.title());
         assert_eq!(
             diff.sections[0].rationale,
             "1 file +1 -0 · test, just now\n\nWhy it's\nneeded."

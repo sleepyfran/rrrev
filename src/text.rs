@@ -28,24 +28,40 @@ pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+const UNITS: [(i64, &str, &str); 6] = [
+    (365 * 24 * 3600, "year", "y"),
+    (30 * 24 * 3600, "month", "mo"),
+    (7 * 24 * 3600, "week", "w"),
+    (24 * 3600, "day", "d"),
+    (3600, "hour", "h"),
+    (60, "minute", "m"),
+];
+
+/// The largest unit that fits in `seconds` at least once, and how many times.
+fn in_units(seconds: i64) -> Option<(i64, &'static str, &'static str)> {
+    UNITS
+        .iter()
+        .find(|(size, ..)| seconds >= *size)
+        .map(|&(size, long, short)| (seconds / size, long, short))
+}
+
 /// How long ago something was, given in seconds: `3 days ago`.
 pub fn ago(seconds: i64) -> String {
-    const UNITS: [(i64, &str); 6] = [
-        (365 * 24 * 3600, "year"),
-        (30 * 24 * 3600, "month"),
-        (7 * 24 * 3600, "week"),
-        (24 * 3600, "day"),
-        (3600, "hour"),
-        (60, "minute"),
-    ];
-    for (size, unit) in UNITS {
-        let count = seconds / size;
-        if count > 0 {
+    match in_units(seconds) {
+        Some((count, unit, _)) => {
             let s = if count == 1 { "" } else { "s" };
-            return format!("{count} {unit}{s} ago");
+            format!("{count} {unit}{s} ago")
         }
+        None => "just now".to_string(),
     }
-    "just now".to_string()
+}
+
+/// `ago` for where there's little room: `3d`.
+pub fn ago_short(seconds: i64) -> String {
+    match in_units(seconds) {
+        Some((count, _, unit)) => format!("{count}{unit}"),
+        None => "now".to_string(),
+    }
 }
 
 /// A message's paragraphs on a line each, for wrapping to any width: lines
@@ -98,6 +114,9 @@ mod tests {
         assert_eq!(ago(59), "just now");
         assert_eq!(ago(3600), "1 hour ago");
         assert_eq!(ago(3 * 24 * 3600), "3 days ago");
+        assert_eq!(ago_short(59), "now");
+        assert_eq!(ago_short(3 * 24 * 3600), "3d");
+        assert_eq!(ago_short(60 * 24 * 3600), "2mo");
     }
 
     #[test]

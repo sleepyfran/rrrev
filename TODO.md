@@ -38,8 +38,8 @@
 - [x] Fold plumbing lines inside a hunk that also changes code, to one `▸ plumbing` row each run.
 - [ ] A structural diff with tree-sitter; today changes come from a word-level diff.
 - [ ] Show the commit messages of the range (the "description").
-- [x] `gl` / `:commits` lists the review's commits in the sidebar, by layer in a stack, each with its files and `+` / `-`; the one picked shows on the right under its message. `]l` / `[l` move between commits from the diff, `gf` lists the commit's files, and `q` or `gl` goes back to the review where it was left. Nothing is marked or saved on a commit. Works for `rrrev stack`, `rrrev jj` and every other way to start a review.
-- [ ] The `gl` list is read when it opens: a commit made meanwhile shows only after leaving and pressing `gl` again.
+- [x] `gl` / `:commits` lists the review's commits in the sidebar, newest first, by layer in a stack, with "Uncommitted" on top when there are changes on what's checked out, each with its age (like `3d`), files and `+` / `-`; the one picked shows on the right under its message. `]l` / `[l` move between commits from the diff, `gf` lists the commit's files, and `q` or `gl` goes back to the review where it was left. `rrrev commits` starts there, and `q` quits. Nothing is marked or saved on a commit. Works for `rrrev stack`, `rrrev jj` and every other way to start a review.
+- [ ] The `gl` list is read when it opens: a commit or edit made meanwhile shows only after leaving and pressing `gl` again.
 - [ ] A commit's page in `gl` leaves out files with no hunks (binary, renamed without changes), as a stack layer's does; `gf` lists them.
 - [ ] `L` doesn't group a commit's files by layer while looking at commits (`gl`).
 - [x] GitHub mode, the basics: `rrrev pr [number|url|branch]` (or a picker of the open ones) fetches a PR and checks it out in its own worktree (`.git/rrrev/worktrees/pr-N`) for the LSPs; `p` on the verdict page posts the verdict and comments as one review.

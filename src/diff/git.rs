@@ -1884,8 +1884,8 @@ mod tests {
         // Its commits are the changes, without the empty working copy.
         let list = source.commits().unwrap();
         let titles: Vec<_> = list.commits().map(|c| c.title()).collect();
-        assert_eq!(titles, [&*diff.sections[0].title, &*diff.sections[1].title]);
-        let second = list.get(1).unwrap();
+        assert_eq!(titles, [&*diff.sections[1].title, &*diff.sections[0].title]);
+        let second = list.get(0).unwrap();
         assert_eq!((second.files, second.added, second.removed), (2, 2, 1));
         let commit = source.load_commit(&second.id).unwrap();
         assert_eq!(added(&commit), ["TWO", "b"]);
@@ -1893,7 +1893,7 @@ mod tests {
 
         // An edit jj hasn't snapshotted yet shows in the working copy's layer.
         fs::write(dir.path().join("c.txt"), "c\n").unwrap();
-        let on_disk = source.commits().unwrap().get(2).unwrap().id.clone();
+        let on_disk = source.commits().unwrap().get(0).unwrap().id.clone();
         assert_eq!(added(&source.load_commit(&on_disk).unwrap()), ["c"]);
         let diff = source.load().unwrap();
         assert_eq!(diff.sections.len(), 3);

@@ -11,11 +11,11 @@ use std::time::Instant;
 use super::arch::ArchState;
 use super::{Action, App, Effect, Focus, Job, Row, View};
 use crate::arch::Callers;
-use crate::diff::Diff;
 use crate::diff::commits::{CommitList, MOST};
+use crate::diff::{Diff, UNCOMMITTED};
 use crate::review::ReviewState;
 
-const REVIEW_ONLY: &str = "Commits are only for looking: q goes back to the review";
+const REVIEW_ONLY: &str = "Commits are only for looking: nothing is marked or saved here";
 
 /// The commits being looked at.
 pub struct CommitsLook {
@@ -27,6 +27,8 @@ pub struct CommitsLook {
     /// Whether the sidebar lists the commits, rather than the files of the
     /// one on screen (`gf`).
     pub listed: bool,
+    /// Whether `q` quits, as rrrev started here (`rrrev commits`).
+    pub quits: bool,
     /// The load of the picked commit, while it's on its way.
     pub loading: Option<Job>,
     /// The review, to go back to.
@@ -68,6 +70,12 @@ impl App {
         }
     }
 
+    /// `rrrev commits`: straight to the list, where `q` quits.
+    pub fn start_on_commits(&mut self) {
+        self.opens_on_commits = true;
+        self.toggle_commits();
+    }
+
     fn new_job(&mut self) -> Job {
         let id = self.next_job;
         self.next_job += 1;
@@ -92,12 +100,13 @@ impl App {
     }
 
     /// Takes the commits asked for with `Effect::ListCommits` and picks the
-    /// first one, or in a stack the first of the layer the cursor is in.
+    /// newest one, or in a stack the newest of the layer the cursor is in.
     pub fn finish_commits(&mut self, job: u64, result: anyhow::Result<CommitList>) {
         if self.listing_commits.is_none_or(|j| j.id != job) {
             return;
         }
         self.listing_commits = None;
+        let quits = std::mem::take(&mut self.opens_on_commits);
         let list = match result {
             Ok(list) if list.len() > 0 => list,
             Ok(_) => {
@@ -127,6 +136,7 @@ impl App {
             selected,
             shown: None,
             listed: true,
+            quits,
             loading: None,
             review: Box::new(review),
         });
@@ -151,13 +161,17 @@ impl App {
         }
     }
 
-    /// The commit to start on: in a stack, the first of the cursor's layer,
-    /// or of the nearest one below with any (what isn't committed yet has
-    /// none).
+    /// The commit to start on: in a stack, the newest of the cursor's layer,
+    /// or of the nearest one below with any. On what isn't committed yet,
+    /// its own entry, which is the first.
     fn commit_here(&self, list: &CommitList) -> usize {
         let Some(layer) = self.current_layer() else {
             return 0;
         };
+        let on_uncommitted = self.diff.sections[layer].title == UNCOMMITTED;
+        if on_uncommitted && list.get(0).is_some_and(|c| c.is_uncommitted()) {
+            return 0;
+        }
         self.diff.sections[..=layer]
             .iter()
             .rev()
@@ -220,10 +234,13 @@ impl App {
         };
         look.shown = Some(look.selected);
         let listed = look.listed;
-        let title = look
-            .list
-            .get(look.selected)
-            .map_or_else(String::new, |c| format!("commit {}", c.title()));
+        let title = look.list.get(look.selected).map_or_else(String::new, |c| {
+            if c.is_uncommitted() {
+                c.title()
+            } else {
+                format!("commit {}", c.title())
+            }
+        });
         let mut fresh = App::new(title, diff, ReviewState::default());
         fresh.commits = self.commits.take();
         fresh.message = self.message.take();
@@ -344,7 +361,11 @@ impl App {
             Action::NextCommit(n) => self.move_commit(n, true),
             Action::PrevCommit(n) => self.move_commit(n, false),
             _ if !self.in_commits() => return Some(action),
-            Action::Quit => self.leave_commits(),
+            Action::Quit => {
+                let quits = self.commits.as_ref().is_some_and(|look| look.quits);
+                self.leave_commits();
+                self.should_quit |= quits;
+            }
             Action::ShowView(View::Files) => {
                 if let Some(look) = &mut self.commits {
                     look.listed = false;
@@ -423,6 +444,7 @@ mod tests {
             id: id.into(),
             short: id.into(),
             summary: "change".into(),
+            age: "1h".into(),
             files: 2,
             added: 3,
             removed: 0,
@@ -504,6 +526,19 @@ mod tests {
         let mut app = looking();
         app.update(Action::ToggleCommits);
         assert!(!app.in_commits());
+    }
+
+    #[test]
+    fn q_quits_when_rrrev_started_on_the_commits() {
+        let mut app = sample_app();
+        app.start_on_commits();
+        let Some(Effect::ListCommits { job }) = app.effect.take() else {
+            panic!("no list asked for");
+        };
+        app.finish_commits(job, Ok(list(vec![group(None, &["one"])])));
+        answer(&mut app, "one");
+        app.update(Action::Quit);
+        assert!(app.should_quit);
     }
 
     #[test]

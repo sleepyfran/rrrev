@@ -140,6 +140,10 @@ enum Mode {
         #[arg(long, conflicts_with = "pr")]
         cleanup: bool,
     },
+    /// Go through the commits one by one, as `gl` does: the ones this branch
+    /// adds, or the latest ones, with what isn't committed yet on top. `q`
+    /// quits.
+    Commits,
     /// Turn languages' highlighting and outlines on or off, and list them.
     Lang {
         #[command(subcommand)]
@@ -241,6 +245,7 @@ fn main() -> Result<()> {
     languages::Registry::install(languages::Registry::load()?);
     let mut pull_request = None;
     let mut tour_about = None;
+    let mut on_commits = false;
     let source = match cli.command {
         Some(Mode::Tour { about }) => {
             let program = ClaudeCli::from_env().program;
@@ -259,6 +264,10 @@ fn main() -> Result<()> {
         Some(Mode::Since { commit }) => GitSource::discover(".", DiffSpec::RevToWorkTree(commit))?,
         Some(Mode::Branch { base }) => GitSource::branch(".", base)?,
         Some(Mode::Stack) => GitSource::stack(".")?,
+        Some(Mode::Commits) => {
+            on_commits = true;
+            GitSource::discover(".", DiffSpec::WorkTree)?
+        }
         Some(Mode::Jj { revset }) => GitSource::jj(".", revset)?,
         Some(Mode::Pr { cleanup: true, .. }) => {
             let done = github::cleanup(Path::new("."))?;
@@ -342,6 +351,9 @@ fn main() -> Result<()> {
             app.grammars.status = Some(languages::manage::status);
             app.set_appearance(appearance);
             app.set_theme(theme);
+            if on_commits {
+                app.start_on_commits();
+            }
             let claude = Arc::new(ClaudeCli::from_env());
             let narrator: Arc<dyn Narrator> = claude.clone();
             let assistant: Arc<dyn Assistant> = claude;

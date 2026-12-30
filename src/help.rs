@@ -310,7 +310,7 @@ pub const SECTIONS: &[Section] = &[
         entries: &[
             (
                 "gl   :commits",
-                "the review's commits in the sidebar, by layer in a stack, each with its files and lines changed; j / k there show one on the right, under its message. With only uncommitted changes, they're the commits the branch adds, or the latest ones on main",
+                "the review's commits in the sidebar, newest first, by layer in a stack, each with its age, files and lines changed; j / k there show one on the right, under its message. Changes not committed yet are on top. A review of only those lists the commits the branch adds under them, or the latest ones on main",
             ),
             (
                 "]l / [l",
@@ -323,7 +323,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             (
                 "q   gl",
-                "back to the review, where you left it. Commits are only for looking: nothing is marked, commented or saved there",
+                "back to the review, where you left it (after `rrrev commits`, q quits). Commits are only for looking: nothing is marked, commented or saved there",
             ),
         ],
     },
